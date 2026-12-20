@@ -1,0 +1,89 @@
+<resources>
+    <string name="app_name">棋子大杂烩</string>
+
+    <!-- 底部动作按钮 -->
+    <string name="btn_new_game">新局</string>
+    <string name="btn_settings">设置</string>
+    <string name="btn_undo">悔棋</string>
+    <string name="btn_menu">菜单</string>
+    <string name="btn_hint">提示</string>
+    <string name="btn_back">返回</string>
+
+    <!-- 菜单项 -->
+    <string name="menu_flip">翻转棋盘</string>
+    <string name="menu_load">载入对局</string>
+    <string name="menu_save">保存对局</string>
+    <string name="menu_setup">摆设棋局</string>
+    <string name="menu_record">查看棋谱</string>
+    <string name="menu_sys">系统设置</string>
+    <string name="menu_about">软件信息</string>
+    <string name="menu_exit">退出程序</string>
+
+    <!-- 弹窗通用 -->
+    <string name="dlg_ok">确定</string>
+    <string name="dlg_done">完成</string>
+    <string name="label_threads">引擎线程数:</string>
+    <string name="label_multipv">备选招数量(MultiPV):</string>
+    <string name="tip_multipv">1=仅最优招，速度最快；大于1会同时计算多条候选招，遇到AI循环时可以切换AI备选招，但是AI思考速度会变慢、耗电增加。支持局内实时生效，不需要重启引擎，修改后下一轮AI思考就会使用新的MultiPV参数。</string>
+    <string name="tip_threads">线程越多，AI 计算越快越强，但更耗电、易发热。可用核心：%1$d，修改后重启引擎立即生效。</string>
+    <string name="dlg_cancel">取消</string>
+    <string name="dlg_new_game">新局</string>
+    <string name="dlg_settings">对局设置</string>
+    <string name="label_red">红方:</string>
+    <string name="label_white">白方:</string>
+    <string name="label_black">黑方:</string>
+    <string name="label_level">电脑水平:</string>
+    <string name="label_hint_level">电脑提示:</string>
+    <string name="label_handicap_red">红方让子:</string>
+    <string name="label_handicap_black">黑方让子:</string>
+
+    <!-- 主菜单 -->
+    <string name="menu_title">选择棋种</string>
+    <string name="game_xiangqi">中国象棋</string>
+    <string name="game_chess">国际象棋</string>
+    <string name="game_shogi">日本将棋</string>
+    <string name="game_go">围棋</string>
+    <string name="game_gomoku">五子棋</string>
+    <string name="game_reversi">黑白棋</string>
+    <string name="btn_lang">切换语言</string>
+    <string name="btn_notice">公　告</string>
+    <string name="btn_bgm">🎵 音乐</string>
+    <string name="btn_volume">🔊 音量</string>
+
+    <!-- 弹窗选项值 -->
+    <string name="opt_player">棋手</string>
+    <string name="opt_computer">电脑</string>
+    <string name="opt_none">不让</string>
+    <string name="hcp_rightchariot">右车</string>
+    <string name="hcp_leftchariot">左车</string>
+    <string name="hcp_2chariot">双车</string>
+    <string name="hcp_righthorse">右马</string>
+    <string name="hcp_lefthorse">左马</string>
+    <string name="hcp_2horse">双马</string>
+    <string name="hcp_rightcannon">右炮</string>
+    <string name="hcp_leftcannon">左炮</string>
+    <string name="hcp_2cannon">双炮</string>
+    <string name="hcp_rightadvisor">右士</string>
+    <string name="hcp_leftadvisor">左士</string>
+    <string name="hcp_2advisor">双士</string>
+    <string name="hcp_rightelephant">右象</string>
+    <string name="hcp_leftelephant">左象</string>
+    <string name="hcp_2elephant">双象</string>
+    <string name="lvl_easy">简单</string>
+    <string name="lvl_medium">中等</string>
+    <string name="lvl_advanced">高级</string>
+    <string name="lvl_master">大师</string>
+    <string name="lvl_infernal">炼狱</string>
+    <string name="lvl_legendary">超神</string>
+    <string name="lvl_custom">自定义</string>
+
+    <!-- 将棋先后手 / 棋盘尺寸 -->
+    <string name="opt_sente">先手</string>
+    <string name="opt_gote">后手</string>
+    <string name="lbl_board_size">棋局尺寸</string>
+    <string name="size_9">9路</string>
+    <string name="size_13">13路</string>
+    <string name="size_15">15路</string>
+    <string name="size_19">19路</string>
+    <string name="size_20">20路</string>
+</resources>

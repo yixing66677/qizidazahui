@@ -1,0 +1,123 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/main"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/bg_wood_root">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="horizontal">
+
+        <!-- 横屏布局：左侧标题+棋盘，右侧操作按钮 -->
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/tvTitle"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center"
+                android:paddingTop="2dp"
+                android:paddingBottom="1dp"
+                android:textColor="#FFEFE3C2"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+
+            <FrameLayout
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1">
+
+                <com.example.xiangqi.games.backgammon.BackgammonBoardView
+                    android:id="@+id/boardView"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent" />
+
+                <LinearLayout
+                    android:id="@+id/thinkingIndicator"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="top|center_horizontal"
+                    android:layout_marginTop="8dp"
+                    android:background="@drawable/bg_thinking"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingStart="14dp"
+                    android:paddingEnd="18dp"
+                    android:paddingTop="7dp"
+                    android:paddingBottom="7dp"
+                    android:visibility="gone">
+
+                    <ProgressBar
+                        android:layout_width="20dp"
+                        android:layout_height="20dp"
+                        android:indeterminateTint="#FFFFFF" />
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="10dp"
+                        android:text="AI 正在思考…"
+                        android:textColor="#FFFFFF"
+                        android:textSize="15sp" />
+                </LinearLayout>
+            </FrameLayout>
+        </LinearLayout>
+
+        <!-- 右侧操作区：固定宽度 2 列 4 行，小屏/大字体下也不会把按钮挤出屏幕 -->
+        <LinearLayout
+            android:layout_width="142dp"
+            android:layout_height="match_parent"
+            android:gravity="center_vertical"
+            android:orientation="vertical"
+            android:padding="3dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal">
+
+                <TextView android:id="@+id/btnNewGame" style="@style/ActionButton" android:textSize="13sp" android:paddingTop="5dp" android:paddingBottom="5dp" android:layout_margin="2dp" android:text="@string/btn_new_game" />
+                <TextView android:id="@+id/btnUndo" style="@style/ActionButton" android:textSize="13sp" android:paddingTop="5dp" android:paddingBottom="5dp" android:layout_margin="2dp" android:text="@string/btn_undo" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal">
+
+                <TextView android:id="@+id/btnHint" style="@style/ActionButton" android:textSize="13sp" android:paddingTop="5dp" android:paddingBottom="5dp" android:layout_margin="2dp" android:text="@string/btn_hint" />
+                <TextView android:id="@+id/btnRoll" style="@style/ActionButton" android:textSize="13sp" android:paddingTop="5dp" android:paddingBottom="5dp" android:layout_margin="2dp" android:text="掷骰" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal">
+
+                <TextView android:id="@+id/btnDouble" style="@style/ActionButton" android:textSize="13sp" android:paddingTop="5dp" android:paddingBottom="5dp" android:layout_margin="2dp" android:text="加倍" />
+                <TextView android:id="@+id/btnMenu" style="@style/ActionButton" android:textSize="13sp" android:paddingTop="5dp" android:paddingBottom="5dp" android:layout_margin="2dp" android:text="@string/btn_menu" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal">
+
+                <TextView android:id="@+id/btnBack" style="@style/ActionButton" android:textSize="13sp" android:paddingTop="5dp" android:paddingBottom="5dp" android:layout_margin="2dp" android:text="@string/btn_back" />
+            </LinearLayout>
+        </LinearLayout>
+    </LinearLayout>
+
+    <FrameLayout
+        android:id="@+id/overlayContainer"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#80000000"
+        android:visibility="gone" />
+</FrameLayout>

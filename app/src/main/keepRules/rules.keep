@@ -1,0 +1,43 @@
+# Add project specific R8 rules here.
+# AGP will combine all keep rule files in src/main/keepRules to pass to R8
+#
+# For more details, see
+#   https://d.android.com/r/tools/r8/keep-rules
+
+# 保留行号与源文件名，便于崩溃堆栈定位
+-keepattributes SourceFile,LineNumberTable
+
+# 保留泛型签名、注解与内部类信息（反射与 Kotlin 元数据依赖）
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
+
+# Application 由 Manifest 按类名反射实例化，必须保留
+-keep class com.example.xiangqi.App { *; }
+
+# Activity 由系统按类名反射实例化，保留类名及其成员
+-keep class com.example.xiangqi.** extends android.app.Activity { *; }
+
+# 自定义 View 在 layout xml 中以类名反射实例化，保留类名与三个构造方法
+-keep class com.example.xiangqi.**View { *; }
+-keepclasseswithmembers class com.example.xiangqi.**View {
+    public <init>(android.content.Context);
+    public <init>(android.content.Context, android.util.AttributeSet);
+    public <init>(android.content.Context, android.util.AttributeSet, int);
+}
+
+# 枚举的 values()/valueOf() 由运行时反射调用，保留
+-keepclassmembers enum * {
+    public static **[] values();
+    public static ** valueOf(java.lang.String);
+}
+
+# 被 @Keep 注解的类与成员不混淆
+-keep @androidx.annotation.Keep class * { *; }
+-keepclassmembers class * {
+    @androidx.annotation.Keep <methods>;
+    @androidx.annotation.Keep <fields>;
+}
+
+# AGP 9.4 scoped optimization 会跨模块优化 kotlin 标准库的成员访问，
+# 导致 release 运行时抛 IllegalAccessError，故整体保留 kotlin 标准库
+-keep class kotlin.** { *; }
+-dontwarn kotlin.**

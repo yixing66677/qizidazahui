@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 根布局深色木纹背景（竖向渐变） -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <gradient
+        android:angle="270"
+        android:startColor="#6B4A2A"
+        android:centerColor="#4E3318"
+        android:endColor="#3A2410"
+        android:type="linear" />
+</shape>

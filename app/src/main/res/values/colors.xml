@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="black">#FF000000</color>
+    <color name="white">#FFFFFFFF</color>
+
+    <!-- 按钮文字 -->
+    <color name="btn_text">#FFFFFFFF</color>
+    <color name="btn_text_disabled">#FFEDEDED</color>
+
+    <!-- 弹窗标签文字 -->
+    <color name="panel_label">#FFFFFFFF</color>
+    <color name="panel_title_text">#FF222222</color>
+
+    <!-- 蓝色按钮 -->
+    <color name="blue_button">#FF1565C0</color>
+</resources>

@@ -1,0 +1,144 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 主菜单：支持 AI 引擎的棋种宫格（动态生成，2 列滚动） -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/main"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/bg_wood_root"
+    android:orientation="vertical"
+    android:padding="16dp">
+
+    <!-- 顶部：左侧小块放音乐/音量，右侧全局“接入后端” -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:gravity="center_vertical">
+
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/btnBgm"
+                android:layout_width="96dp"
+                android:layout_height="wrap_content"
+                android:background="@drawable/btn_action"
+                android:gravity="center"
+                android:paddingTop="4dp"
+                android:paddingBottom="4dp"
+                android:text="@string/btn_bgm"
+                android:textColor="#FFFFFF"
+                android:textSize="12sp" />
+
+            <TextView
+                android:id="@+id/btnVolume"
+                android:layout_width="96dp"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:background="@drawable/btn_action"
+                android:gravity="center"
+                android:paddingTop="4dp"
+                android:paddingBottom="4dp"
+                android:text="@string/btn_volume"
+                android:textColor="#FFFFFF"
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/btnBackend"
+            style="@style/ActionButton"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="10dp"
+            android:paddingTop="14dp"
+            android:paddingBottom="14dp"
+            android:text="接入后端"
+            android:textSize="17sp" />
+    </LinearLayout>
+
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:fontFamily="serif"
+        android:gravity="center"
+        android:paddingTop="14dp"
+        android:paddingBottom="6dp"
+        android:text="@string/menu_title"
+        android:textColor="#FFFFFF"
+        android:textSize="24sp"
+        android:textStyle="bold" />
+
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center"
+        android:paddingBottom="10dp"
+        android:text="以下棋种均配备开源 AI 引擎"
+        android:textColor="#FFE8D9B8"
+        android:textSize="12sp" />
+
+    <!-- 棋种宫格由 MainMenuActivity 根据 GameCatalog 动态填充 -->
+    <ScrollView
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:fillViewport="true"
+        android:scrollbars="none">
+
+        <LinearLayout
+            android:id="@+id/menuGrid"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical" />
+    </ScrollView>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:paddingTop="6dp">
+
+        <TextView
+            android:id="@+id/btnOtherGames"
+            style="@style/ActionButton"
+            android:minHeight="52dp"
+            android:paddingTop="10dp"
+            android:paddingBottom="10dp"
+            android:text="其他棋种"
+            android:textSize="18sp" />
+
+        <TextView
+            android:id="@+id/btnPopularGames"
+            style="@style/ActionButton"
+            android:minHeight="52dp"
+            android:paddingTop="10dp"
+            android:paddingBottom="10dp"
+            android:text="其他游戏"
+            android:textSize="18sp" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal">
+
+        <TextView
+            android:id="@+id/btnLang"
+            style="@style/ActionButton"
+            android:minHeight="52dp"
+            android:paddingTop="10dp"
+            android:paddingBottom="10dp"
+            android:textSize="18sp"
+            android:text="@string/btn_lang" />
+
+        <TextView
+            android:id="@+id/btnNotice"
+            style="@style/ActionButton"
+            android:minHeight="52dp"
+            android:paddingTop="10dp"
+            android:paddingBottom="10dp"
+            android:textSize="18sp"
+            android:text="@string/btn_notice" />
+    </LinearLayout>
+</LinearLayout>

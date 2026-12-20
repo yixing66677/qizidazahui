@@ -1,0 +1,153 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+    </queries>
+
+    <application
+        android:name=".App"
+        android:allowBackup="true"
+        android:usesCleartextTraffic="true"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.中国象棋皮卡鱼ai">
+        <activity
+            android:name=".SplashActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".MainMenuActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".PrivacyActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".DocActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
+            android:name=".games.chess.ChessActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
+            android:name=".games.gomoku.GomokuActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
+            android:name=".games.reversi.ReversiActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
+            android:name=".games.shogi.ShogiActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
+            android:name=".games.go.GoActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
+            android:name=".games.OtherGamesActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".games.GamePlaceholderActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".games.connect4.Connect4Activity"
+            android:exported="false" />
+
+        <activity
+            android:name=".games.connect6.Connect6Activity"
+            android:exported="false" />
+
+        <activity
+            android:name=".games.draughts.DraughtsActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".games.backgammon.BackgammonActivity"
+            android:exported="false"
+            android:screenOrientation="landscape" />
+
+        <activity
+            android:name=".games.malaysian.MalaysianActivity"
+            android:exported="false" />
+
+        <activity android:name=".games.popular.PopularGamesActivity" android:exported="false" />
+        <activity android:name=".games.popular.DouDiZhuLobbyActivity" android:exported="false" />
+        <activity android:name=".games.popular.MahjongLobbyActivity" android:exported="false" />
+        <activity android:name=".games.popular.DouDiZhuActivity" android:exported="false" android:screenOrientation="landscape" />
+        <activity android:name=".games.popular.MahjongActivity" android:exported="false" android:screenOrientation="landscape" />
+        <activity android:name=".games.popular.McrMahjongActivity" android:exported="false" android:screenOrientation="landscape" />
+        <activity android:name=".games.popular.RiichiMahjongActivity" android:exported="false" android:screenOrientation="landscape" />
+        <activity android:name=".games.popular.BlackjackActivity" android:exported="false" android:screenOrientation="landscape" />
+        <activity android:name=".games.popular.Game2048Activity" android:exported="false" />
+        <activity android:name=".games.popular.SnakeActivity" android:exported="false" />
+        <activity android:name=".games.popular.MinesweeperActivity" android:exported="false" android:screenOrientation="portrait" />
+        <activity android:name=".games.popular.TetrisActivity" android:exported="false" />
+        <activity android:name=".games.popular.SolitaireActivity" android:exported="false" android:screenOrientation="landscape" />
+
+        <activity android:name=".games.other.TicTacToeActivity" android:exported="false" />
+        <activity android:name=".games.other.NineMensMorrisActivity" android:exported="false" />
+        <activity android:name=".games.other.JungleActivity" android:exported="false" />
+        <activity android:name=".games.other.ChineseCheckersActivity" android:exported="false" />
+        <activity android:name=".games.other.LudoActivity" android:exported="false" />
+        <activity android:name=".games.other.JunqiActivity" android:exported="false" />
+        <activity android:name=".games.other.JieqiActivity" android:exported="false" />
+        <activity
+            android:name=".games.other.BanqiActivity"
+            android:exported="false"
+            android:screenOrientation="portrait" />
+
+        <!-- 小众本地 AI 棋牌（不接后端） -->
+        <activity android:name=".games.other.Puzzle15Activity" android:exported="false" />
+        <activity android:name=".games.other.SudokuActivity" android:exported="false" />
+        <activity android:name=".games.other.MastermindActivity" android:exported="false" />
+        <activity android:name=".games.other.SokobanActivity" android:exported="false" />
+        <activity android:name=".games.other.HexActivity" android:exported="false" />
+        <activity android:name=".games.other.QuoridorActivity" android:exported="false" />
+        <activity android:name=".games.other.HavannahActivity" android:exported="false" />
+        <activity android:name=".games.other.PentagoActivity" android:exported="false" />
+        <activity android:name=".games.other.DotsAndBoxesActivity" android:exported="false" />
+        <activity android:name=".games.other.OwareActivity" android:exported="false" />
+        <activity android:name=".games.other.GuandanActivity" android:exported="false" android:screenOrientation="landscape" />
+        <activity android:name=".games.other.TexasHoldemActivity" android:exported="false" android:screenOrientation="landscape" />
+        <activity android:name=".games.other.UnoActivity" android:exported="false" android:screenOrientation="landscape" />
+        <activity android:name=".games.other.HiveActivity" android:exported="false" />
+
+        <activity
+            android:name=".games.variant.VariantGameActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+    </application>
+
+</manifest>
