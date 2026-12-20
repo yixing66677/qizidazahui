@@ -1,5 +1,7 @@
 # 棋子大杂烩
 
+简体中文 | [English](README.en.md)
+
 一款基于 Android（Kotlin）的**全离线棋牌 / 益智游戏合集**，内置大量开源 AI 引擎与本地 AI 算法，支持中英文界面、自动存档、提示、撤销与多种对局设置。
 
 > 默认只靠手机本地算力运行；电脑后端（Windows + Python）属于**可选增强**，不接后端也能玩全部内容。
@@ -59,11 +61,13 @@
 
 ```bash
 git lfs install
-git clone <仓库地址>
-cd zhongguoxiangqi
+git clone https://github.com/yixing66677/qizidazahui.git
+cd qizidazahui
 ```
 
 > 如果只克隆源码、不拉取 LFS 文件，可以正常阅读代码，但 App 内的原生 AI 引擎无法运行。只想体验可以直接下载 GitHub Releases 里的 APK。
+
+首次从源码构建前，需要配置 Android SDK 路径：用 Android Studio 打开工程会自动生成 `local.properties`；命令行构建可设置 `ANDROID_HOME` 环境变量，或在工程根目录新建 `local.properties` 并写入 `sdk.dir=<SDK 路径>`。
 
 ### 编译 Debug APK
 
@@ -85,10 +89,31 @@ macOS / Linux：
 app/build/outputs/apk/debug/app-debug.apk
 ```
 
-发布版 APK 需要在本地用自己的签名密钥签名：
+### 编译 Release 正式版
+
+Windows：
+
+```bat
+gradlew.bat assembleRelease
+```
+
+macOS / Linux：
 
 ```bash
-apksigner sign --ks <你的密钥库> --ks-key-alias <别名> --out 棋子大杂烩.apk app/build/outputs/apk/debug/app-debug.apk
+./gradlew assembleRelease
+```
+
+构建产物位于：
+
+```
+app/build/outputs/apk/release/app-release-unsigned.apk
+```
+
+正式版 APK 需要对齐并用自己的签名密钥签名：
+
+```bash
+zipalign -p -f 4 app/build/outputs/apk/release/app-release-unsigned.apk app-release-aligned.apk
+apksigner sign --ks <你的密钥库> --ks-key-alias <别名> --out 棋子大杂烩.apk app-release-aligned.apk
 ```
 
 **签名密钥、密码与 `local.properties` 都不要提交到仓库**，它们已被 `.gitignore` 排除。
@@ -109,7 +134,7 @@ gradlew.bat testDebugUnitTest
 
 - 启动方式、接口与注意事项见 [`backend/README.md`](backend/README.md)
 - 后端只负责原生引擎棋种；14 款小众本地 AI 棋牌与热门休闲游戏始终在手机本地运行
-- `backend/engines/`、`backend/models/`、`backend/downloads/`、`backend/third_party/`、`backend/src/fairy_new/` 等目录包含大型二进制、模型或第三方源码副本，**未纳入主仓库**，需要按后端说明在本机自行准备。`backend/README.md` 与 `backend/server.py` 保留了完整的目录约定。
+- `backend/engines/`、`backend/models/`、`backend/downloads/`、`backend/third_party/`、`backend/src/fairy_new/`、`backend/src/connect4/` 等目录包含大型二进制、模型或第三方源码副本，**未纳入主仓库**，需要按后端说明在本机自行准备。`backend/README.md` 与 `backend/server.py` 保留了完整的目录约定。
 
 ---
 
