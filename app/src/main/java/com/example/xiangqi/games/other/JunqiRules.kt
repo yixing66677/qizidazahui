@@ -6,12 +6,18 @@ import kotlin.random.Random
  * 大陆军棋（二人陆战棋）官方规则核心：12 行 × 5 列共 60 停靠点，每方 25 子。
  *
  * 棋盘：每方 6 行；靠己方底线第 1 行第 2、4 列为大本营，共 5 个行营呈 X 形，开局全空；
- * 每半场第 2 行与第 6 行是横向铁路，左右两列（第 1、5 列）是贯穿铁路；
- * 中线只有左、中、右三处相通（左/右为铁路，正中为公路）。
+ * 每半场第 2 行与第 6 行是横向铁路，左右两列（第 1、5 列）是贯穿铁路，正中第 3 列穿过中线的一格也是铁路；
+ * 中线只有左、中、右三处相通（左/右/中均为铁路）。
  * 走法：公路每次相邻一步；铁路直行不限格（不能拐弯），工兵可沿空铁路任意转弯；行营中的棋子每次只走一步；
  * 军旗、地雷、大本营中的棋子不可移动；行营中的棋子不可被攻击。
  * 吃子：大子吃小子、同级同归于尽；炸弹与任何棋子同归于尽（包括地雷）；地雷只能被工兵排掉；
  * 其余棋子碰地雷阵亡；任意棋子吃到军旗立即获胜；对方无合法着法也获胜。
+ *
+ * 翻棋模式差异（由参数 flipMode 控制）：
+ *  - 只有已经翻开的棋子可以移动；
+ *  - 背面暗子不能被攻击，必须先翻开；
+ *  - 大本营作为普通点，棋子可以进出；
+ *  - 对方 3 颗地雷全部清除后才能攻击/扛走军旗。
  */
 object JunqiRules {
     const val ROWS = 12
@@ -49,7 +55,7 @@ object JunqiRules {
 
     fun inBoard(r: Int, c: Int): Boolean = r in 0 until ROWS && c in 0 until COLS
 
-    /** 相邻两点是否为铁路连接。中线只有第 1、5 列是铁路，正中第 3 列只是公路。 */
+    /** 相邻两点是否为铁路连接。中线三处相通：左右两列为贯穿铁路，正中第 3 列也是铁路连接。 */
     fun isRailEdge(r1: Int, c1: Int, r2: Int, c2: Int): Boolean {
         if (r1 == r2) {
             if (kotlin.math.abs(c1 - c2) != 1) return false
@@ -57,7 +63,9 @@ object JunqiRules {
         }
         if (c1 == c2) {
             if (kotlin.math.abs(r1 - r2) != 1) return false
-            return (c1 == 0 || c1 == 4) && minOf(r1, r2) in 1..9
+            if (c1 == 0 || c1 == 4) return minOf(r1, r2) in 1..9
+            // 正中列（第 3 列）只有跨中线（第 6 行与第 7 行之间）这一格是铁路
+            return c1 == 2 && minOf(r1, r2) == 5
         }
         return false
     }
@@ -93,12 +101,74 @@ object JunqiRules {
         return out.distinct()
     }
 
+    /** 每方 25 枚棋子各类型数量（下标同棋子类型常量）。 */
+    val FULL_COUNTS = intArrayOf(
+        0, 3, 3, 3, 2, 2, 2, 2, 1, 1, 2, 3, 1
+    )
+
     /** 开局随机布阵（满足官方布阵约束）。 */
     fun initialState(random: Random = Random.Default): IntArray {
         val board = IntArray(N)
         setupSide(board, backRow = 11, secondRow = 10, frontRow = 6, sign = 1, random = random)
         setupSide(board, backRow = 0, secondRow = 1, frontRow = 5, sign = -1, random = random)
         return board
+    }
+
+    /** 翻棋开局：50 枚棋子全部混洗后背面朝上随机摆在 50 个非行营点位上（10 个行营空置）。 */
+    fun flipInitialState(random: Random = Random.Default): IntArray {
+        val pieces = ArrayList<Int>(50)
+        for (sign in intArrayOf(1, -1)) {
+            for (type in 1..12) repeat(FULL_COUNTS[type]) { pieces.add(sign * type) }
+        }
+        pieces.shuffle(random)
+        val slots = (0 until N).filter { !isCamp(it) }.toMutableList()
+        slots.shuffle(random)
+        val board = IntArray(N)
+        for (k in pieces.indices) board[slots[k]] = pieces[k]
+        return board
+    }
+
+    /** 暗棋/明棋布阵合法性检查：返回 null 表示合法，否则返回中文错误原因。 */
+    fun setupConstraintError(board: IntArray, side: Int): String? {
+        if (board.size != N) return "棋盘大小不正确"
+        val back = if (side == 1) 11 else 0
+        val second = if (side == 1) 10 else 1
+        val front = if (side == 1) 6 else 5
+        val ownRowRange = if (side == 1) 6..11 else 0..5
+        var ownCount = 0
+        for (i in 0 until N) {
+            val code = board[i]
+            if (side(code) != side) continue
+            ownCount++
+            val t = abs(code)
+            val r = i / COLS
+            if (r !in ownRowRange) return "棋子必须摆在己方半场"
+            when (t) {
+                FLAG -> if (r != back || !isHQ(i)) return "军旗必须放在己方大本营"
+                MINE -> if (r != back && r != second) return "地雷只能放在己方最后两排"
+                BOMB -> if (r == front) return "炸弹不能放在最前排"
+            }
+            if (isCamp(i)) return "行营开局必须留空"
+        }
+        if (ownCount != 25) return "每方必须有 25 枚棋子"
+        // 兵种数量必须与标准配置一致
+        for (t in 1..12) {
+            if (board.count { abs(it) == t && side(it) == side } != FULL_COUNTS[t]) return "棋子数量不符合标准配置"
+        }
+        return null
+    }
+
+    /** 布阵阶段交换两枚己方棋子；若交换后违反布阵限制则回滚并返回错误原因。 */
+    fun swapSetup(board: IntArray, side: Int, a: Int, b: Int): String? {
+        if (a !in 0 until N || b !in 0 until N) return "位置无效"
+        if (a == b) return null
+        if (side(board[a]) != side || side(board[b]) != side) return "只能交换己方棋子"
+        val tmp = board[a]; board[a] = board[b]; board[b] = tmp
+        val err = setupConstraintError(board, side)
+        if (err != null) {
+            val back = board[a]; board[a] = board[b]; board[b] = back
+        }
+        return err
     }
 
     private fun setupSide(board: IntArray, backRow: Int, secondRow: Int, frontRow: Int, sign: Int, random: Random) {
@@ -143,16 +213,37 @@ object JunqiRules {
 
     data class Move(val from: Int, val to: Int)
 
-    /** 某方全部合法着法（不含任何近似走法）。 */
-    fun legalMoves(board: IntArray, side: Int): List<Move> {
+    fun hasCommander(board: IntArray, side: Int): Boolean =
+        board.any { side(it) == side && abs(it) == COMMANDER }
+
+    fun hasMine(board: IntArray, side: Int): Boolean =
+        board.any { side(it) == side && abs(it) == MINE }
+
+    /** 翻棋中是否存在尚未翻开的棋子。 */
+    fun hasHiddenPiece(board: IntArray, shown: BooleanArray): Boolean {
+        for (i in 0 until N) if (board[i] != 0 && !shown[i]) return true
+        return false
+    }
+
+    /**
+     * 某方全部合法着法（不含任何近似走法）。
+     * @param shown 翻棋模式下各点是否已翻开；仅 flipMode=true 时生效。
+     * @param flipMode 翻棋规则：只能移动明子、不可攻击暗子、大本营可进出、对方地雷未清完不可扛旗。
+     */
+    fun legalMoves(
+        board: IntArray, side: Int,
+        shown: BooleanArray? = null, flipMode: Boolean = false
+    ): List<Move> {
         val out = ArrayList<Move>()
+        val enemyHasMine = flipMode && hasMine(board, -side)
         for (from in 0 until N) {
             val code = board[from]
             if (side(code) != side) continue
+            if (flipMode && shown != null && !shown[from]) continue
             val a = abs(code)
             if (a == FLAG || a == MINE) continue
             val r = from / COLS; val c = from % COLS
-            if (isHQ(r, c)) continue // 大本营中的棋子不可移动
+            if (!flipMode && isHQ(r, c)) continue // 明棋/暗棋：大本营中的棋子不可移动；翻棋大本营为普通点
             val seen = HashSet<Int>()
 
             fun tryAdd(to: Int) {
@@ -160,6 +251,8 @@ object JunqiRules {
                 if (t != 0) {
                     if (side(t) == side) return
                     if (isCamp(to)) return // 行营中的棋子不可攻击
+                    if (flipMode && shown != null && !shown[to]) return // 翻棋：暗子不能被攻击，只能翻开
+                    if (flipMode && abs(t) == FLAG && enemyHasMine) return // 对方地雷未清完不可扛旗
                 }
                 if (seen.add(to)) out.add(Move(from, to))
             }
@@ -219,16 +312,22 @@ object JunqiRules {
 
     data class MoveResult(
         val capturedFlag: Boolean = false,
-        val attackerMovedTo: Int = -1
+        val attackerMovedTo: Int = -1,
+        /** 翻棋中对方地雷未清完却尝试扛旗：非法动作，棋盘不变。 */
+        val illegal: Boolean = false
     )
 
     /**
      * 执行碰子结算，修改 board：先清空 from，再按官方的炸弹/地雷/军衔规则落子或同归于尽。
+     * @param minesMustBeCleared 翻棋规则：对方尚有地雷时不能攻击军旗。
      */
-    fun applyMove(board: IntArray, move: Move): MoveResult {
+    fun applyMove(board: IntArray, move: Move, minesMustBeCleared: Boolean = false): MoveResult {
         val from = move.from; val to = move.to
         val a = board[from]
         val d = board[to]
+        if (minesMustBeCleared && d != 0 && abs(d) == FLAG && hasMine(board, side(d))) {
+            return MoveResult(illegal = true)
+        }
         board[from] = 0
         if (d == 0) {
             board[to] = a

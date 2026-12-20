@@ -187,7 +187,7 @@ object GameCatalog {
     val otherGames: List<GameInfo> = listOf(
         GameInfo("banqi", "翻棋（暗棋）", "内置本地 AI", true, true, note = "4×8 半棋盘 · 32 子暗置 · 首翻定色 · 支持人机/双人"),
         GameInfo("banqi_god", "翻棋上帝版", "内置本地 AI", true, true, note = "翻暗子时从气泡自选棋子并移出剩余池 · 支持人机/双人"),
-        GameInfo("junqi", "军棋 / 四国军棋", "内置本地 AI", true, true, note = "简化为 5×9 明棋版，军衔大吃小、夺军旗获胜"),
+        GameInfo("junqi", "军棋 / 四国军棋", "内置本地 AI", true, true, note = "标准 5×12 陆战棋三种玩法：明棋、暗棋（布阵暗置+系统裁判）、翻棋（50 子混洗·首翻定色）"),
         GameInfo("jungle", "斗兽棋", "内置本地 AI", true, true, note = "7×9 棋盘，含河流、兽穴、陷阱、狮虎跳河、鼠吃象"),
         GameInfo("chinese_checkers", "中国跳棋", "内置本地 AI", true, true, note = "121 孔标准六角星棋盘，支持连跳"),
         GameInfo("aeroplane", "飞行棋", "内置本地 AI", true, true, note = "经典中国飞行棋（图3棋盘）：四角基地、52 格外圈、A–W 字母格、加油站虚线捷径、四色跑道与中心箭头"),
