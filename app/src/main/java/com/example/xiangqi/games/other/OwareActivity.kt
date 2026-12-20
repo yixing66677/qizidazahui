@@ -42,6 +42,7 @@ class OwareActivity : AppCompatActivity() {
     private lateinit var tvStatus: TextView
     private lateinit var dialogs: DialogManager
     private var cfg = OtherPlayConfig()
+    private val undo = SnapshotUndo()
     private val boardKey = "oware"
     private val firstLabels = listOf("红方（下方）先走", "蓝方（上方）先走")
 
@@ -66,22 +67,25 @@ class OwareActivity : AppCompatActivity() {
             visibility = View.VISIBLE
             setOnClickListener { showConfig(false) }
         }
+        bindUndoButton { onUndo() }
         findViewById<TextView>(R.id.btnHint).setOnClickListener { onHint() }
         findViewById<TextView>(R.id.btnBack).setOnClickListener { if (!dialogs.back()) finish() }
         if (!restoreState()) reset()
     }
 
+    private fun exportSnapshot(): String = listOf(
+        board.joinToString(","), cap1.toString(), cap2.toString(), turn.toString(),
+        (if (over) 1 else 0).toString(), winner.toString()
+    ).joinToString("|")
+
     private fun persist() {
         if (!::view.isInitialized) return
-        val text = listOf(
-            board.joinToString(","), cap1.toString(), cap2.toString(), turn.toString(),
-            (if (over) 1 else 0).toString(), winner.toString()
-        ).joinToString("|")
-        GameStore.put(this, "oware_state", text)
+        GameStore.put(this, "oware_state", exportSnapshot())
     }
 
-    private fun restoreState(): Boolean {
-        val p = GameStore.get(this, "oware_state")?.split("|", limit = 6) ?: return false
+    private fun restoreState(raw: String? = GameStore.get(this, "oware_state")): Boolean {
+        if (raw == null) return false
+        val p = raw.split("|", limit = 6)
         if (p.size < 6) return false
         val b = p[0].split(",").map { it.toIntOrNull() ?: return false }
         if (b.size != OwareRules.PITS || b.any { it !in 0..48 }) return false
@@ -125,6 +129,7 @@ class OwareActivity : AppCompatActivity() {
 
     private fun reset() {
         aiGen++; hintGen++
+        undo.clear()
         board = OwareRules.initial(); cap1 = 0; cap2 = 0
         turn = if (cfg.secondFirst) 2 else 1
         over = false; winner = 0; hintPit = -1
@@ -167,10 +172,18 @@ class OwareActivity : AppCompatActivity() {
         }
         val side = turn
         hintGen++
+        undo.record(exportSnapshot())
         if (applyPit(pit, side)) {
             update()
             if (!over && !cfg.pvp && turn == 2) aiTurn()
         }
+    }
+
+    private fun onUndo() {
+        val snap = undo.pop()
+        if (snap == null) { toastUndoEmpty(); return }
+        aiGen++; hintGen++
+        if (!restoreState(snap)) toastUndoEmpty()
     }
 
     private fun aiBudget(): Long = when (cfg.aiLevel) { 0 -> 220L; 2 -> 950L; else -> 600L }

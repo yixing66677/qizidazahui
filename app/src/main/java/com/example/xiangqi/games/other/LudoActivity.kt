@@ -57,6 +57,7 @@ class LudoActivity : AppCompatActivity() {
     private var gameGen = 0
     private var message = ""
     private var hintPlane = -1
+    private val undo = SnapshotUndo()
     private val sixStreak = IntArray(playerCount)
     private val movedThisTurn = Array(playerCount) { BooleanArray(4) }
     private lateinit var boardView: View
@@ -82,26 +83,29 @@ class LudoActivity : AppCompatActivity() {
         boardView = AeroplaneView(this)
         findViewById<FrameLayout>(R.id.boardHost).addView(boardView)
         findViewById<TextView>(R.id.btnNewGame).setOnClickListener { reset() }
+        bindUndoButton { onUndo() }
         findViewById<TextView>(R.id.btnHint).setOnClickListener { onHint() }
         findViewById<TextView>(R.id.btnBack).setOnClickListener { finish() }
         btnRoll.setOnClickListener { onRollClick() }
         if (!restoreState()) reset()
     }
 
+    private fun exportSnapshot(): String = listOf(
+        planes.joinToString(",") { it.joinToString(",") },
+        turn.toString(), die.toString(), if (over) "1" else "0",
+        sixStreak.joinToString(","),
+        movedThisTurn.joinToString("") { row -> row.joinToString("") { if (it) "1" else "0" } },
+        message.replace("|", "｜"), hintPlane.toString(), humanColor.toString()
+    ).joinToString("|")
+
     private fun persist() {
         if (!::boardView.isInitialized || !::tvStatus.isInitialized) return
-        val text = listOf(
-            planes.joinToString(",") { it.joinToString(",") },
-            turn.toString(), die.toString(), if (over) "1" else "0",
-            sixStreak.joinToString(","),
-            movedThisTurn.joinToString("") { row -> row.joinToString("") { if (it) "1" else "0" } },
-            message.replace("|", "｜"), hintPlane.toString(), humanColor.toString()
-        ).joinToString("|")
-        GameStore.put(this, "ludo_state", text)
+        GameStore.put(this, "ludo_state", exportSnapshot())
     }
 
-    private fun restoreState(): Boolean {
-        val p = GameStore.get(this, "ludo_state")?.split("|", limit = 9) ?: return false
+    private fun restoreState(raw: String? = GameStore.get(this, "ludo_state")): Boolean {
+        if (raw == null) return false
+        val p = raw.split("|", limit = 9)
         if (p.size < 9) return false
         val pl = p[0].split(",").map { it.toIntOrNull() ?: return false }
         if (pl.size != 16 || pl.any { it !in AeroplaneRules.HANGAR..AeroplaneRules.GOAL }) return false
@@ -156,6 +160,7 @@ class LudoActivity : AppCompatActivity() {
     private fun reset() {
         gameGen++
         hintPlane = -1
+        undo.clear()
         planes = Array(playerCount) { IntArray(4) { AeroplaneRules.HANGAR } }
         turn = humanColor; die = 0; over = false; busy = false
         for (p in 0 until playerCount) {
@@ -164,6 +169,14 @@ class LudoActivity : AppCompatActivity() {
         }
         message = "点击「掷骰」开始 · 掷出 6 才能起飞 · 你执${colorName[humanColor]}先走"
         update()
+    }
+
+    private fun onUndo() {
+        if (busy && turn == humanColor) return
+        val snap = undo.pop()
+        if (snap == null) { toastUndoEmpty(); return }
+        gameGen++
+        if (!restoreState(snap)) toastUndoEmpty()
     }
 
     private fun finishedCount(player: Int) = planes[player].count { it == AeroplaneRules.GOAL }
@@ -232,6 +245,7 @@ class LudoActivity : AppCompatActivity() {
 
     private fun onRollClick() {
         if (over || busy || turn != humanColor) return
+        undo.record(exportSnapshot())
         busy = true
         hintPlane = -1
         val d = Random.nextInt(1, 7)
@@ -403,7 +417,7 @@ class LudoActivity : AppCompatActivity() {
     private fun update() {
         val counts = countsText()
         tvStatus.text = if (message.isBlank()) counts else "$message\n$counts"
-        btnRoll.text = if (over) "已结束" else if (turn == humanColor) "掷骰" else "${colorShort[turn]}方思考"
+        btnRoll.text = if (over) "已结束" else if (turn == humanColor) "掷骰" else "等${colorShort[turn]}方"
         boardView.invalidate()
         persist()
     }

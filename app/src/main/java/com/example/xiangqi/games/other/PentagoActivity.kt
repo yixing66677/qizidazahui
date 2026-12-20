@@ -42,6 +42,7 @@ class PentagoActivity : AppCompatActivity() {
     private lateinit var tvStatus: TextView
     private lateinit var dialogs: DialogManager
     private var cfg = OtherPlayConfig()
+    private val undo = SnapshotUndo()
     private val boardKey = "pentago"
     private val firstLabels = listOf("红方先走", "蓝方先走")
 
@@ -70,18 +71,23 @@ class PentagoActivity : AppCompatActivity() {
             visibility = View.VISIBLE
             setOnClickListener { toggleDirection() }
         }
+        bindUndoButton { onUndo() }
         findViewById<TextView>(R.id.btnHint).setOnClickListener { onHint() }
         findViewById<TextView>(R.id.btnBack).setOnClickListener { if (!dialogs.back()) finish() }
         if (!restoreState()) reset()
     }
 
+    private fun exportSnapshot(): String =
+        board.joinToString(",") + "|" + turn + "|" + (if (over) 1 else 0) + "|" + winner
+
     private fun persist() {
         if (!::view.isInitialized) return
-        GameStore.put(this, "pentago_state", board.joinToString(",") + "|" + turn + "|" + (if (over) 1 else 0) + "|" + winner)
+        GameStore.put(this, "pentago_state", exportSnapshot())
     }
 
-    private fun restoreState(): Boolean {
-        val p = GameStore.get(this, "pentago_state")?.split("|", limit = 4) ?: return false
+    private fun restoreState(raw: String? = GameStore.get(this, "pentago_state")): Boolean {
+        if (raw == null) return false
+        val p = raw.split("|", limit = 4)
         if (p.size < 4) return false
         val b = p[0].split(",").map { it.toIntOrNull() ?: return false }
         if (b.size != PentagoRules.CELLS || b.any { it !in 0..2 }) return false
@@ -118,6 +124,7 @@ class PentagoActivity : AppCompatActivity() {
 
     private fun reset() {
         aiGen++; hintGen++
+        undo.clear()
         board = IntArray(PentagoRules.CELLS)
         turn = if (cfg.secondFirst) 2 else 1
         over = false; winner = 0; pendingCell = -1; pendingClockwise = true; hint = null
@@ -152,6 +159,7 @@ class PentagoActivity : AppCompatActivity() {
         val q = PentagoRules.quadrantOf(idx)
         val m = PentagoRules.Move(pendingCell, q, pendingClockwise)
         hintGen++
+        undo.record(exportSnapshot())
         val nb = PentagoRules.applyMove(board, side, m)
         board = nb
         pendingCell = -1
@@ -166,6 +174,19 @@ class PentagoActivity : AppCompatActivity() {
         }
         update()
         if (!over && !cfg.pvp && turn == 2) aiTurn()
+    }
+
+    private fun onUndo() {
+        if (pendingCell >= 0) {
+            pendingCell = -1; hint = null; hintGen++
+            Toast.makeText(this, "已取消本次落子选择", Toast.LENGTH_SHORT).show()
+            update()
+            return
+        }
+        val snap = undo.pop()
+        if (snap == null) { toastUndoEmpty(); return }
+        aiGen++; hintGen++
+        if (!restoreState(snap)) toastUndoEmpty()
     }
 
     private fun aiBudget(): Long = when (cfg.aiLevel) { 0 -> 160L; 2 -> 1050L; else -> 520L }
@@ -212,7 +233,7 @@ class PentagoActivity : AppCompatActivity() {
 
     private fun update() {
         view.setData(board, pendingCell, hint)
-        findViewById<TextView>(R.id.btnExtra).text = if (pendingClockwise) "旋转：顺" else "旋转：逆"
+        findViewById<TextView>(R.id.btnExtra).text = if (pendingClockwise) "顺转" else "逆转"
         tvStatus.text = when {
             over && winner == 0 -> "棋盘已满，平局"
             over && cfg.pvp -> "${if (winner == 1) "红方" else "蓝方"}连成五子，获胜！"

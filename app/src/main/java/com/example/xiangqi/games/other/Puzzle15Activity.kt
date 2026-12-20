@@ -69,9 +69,10 @@ class Puzzle15Activity : AppCompatActivity() {
         }
         findViewById<TextView>(R.id.btnExtra).apply {
             visibility = View.VISIBLE
-            text = "电脑帮走"
+            text = "帮走"
             setOnClickListener { computerMove() }
         }
+        bindUndoButton { undo() }
         findViewById<TextView>(R.id.btnHint).setOnClickListener { onHint() }
         findViewById<TextView>(R.id.btnBack).setOnClickListener { if (!dialogs.back()) finish() }
         if (!restoreState()) reset()
@@ -179,7 +180,7 @@ class Puzzle15Activity : AppCompatActivity() {
             hintTile >= 0 -> "提示：移动「${hintTile}」号牌（橙色高亮）"
             else -> {
                 val best = bestSteps()
-                "步数 $steps" + (if (best > 0) "（最佳 $best）" else "") + " · 点击空格旁的牌滑动或点「提示」「电脑帮走」"
+                "步数 $steps" + (if (best > 0) "（最佳 $best）" else "") + " · 点击空格旁的牌滑动或点「提示」「帮走」"
             }
         }
         persist()

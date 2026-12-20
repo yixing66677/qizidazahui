@@ -11,6 +11,7 @@ import com.example.xiangqi.DialogManager
 import com.example.xiangqi.R
 import com.example.xiangqi.core.GameStore
 import com.example.xiangqi.games.popular.CardArtView
+import com.example.xiangqi.games.popular.PopularUi
 import com.example.xiangqi.i18n.Toast
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -38,6 +39,7 @@ class GuandanActivity : AppCompatActivity() {
     private val boardKey = "guandan"
     private var aiGen = 0
     private var aiRunning = false
+    private val undo = SnapshotUndo()
     private lateinit var dialogs: DialogManager
     private lateinit var tvOpp: TextView
     private lateinit var tvTableInfo: TextView
@@ -67,6 +69,7 @@ class GuandanActivity : AppCompatActivity() {
         actionBar.addView(btnPlay); actionBar.addView(btnPass)
         findViewById<TextView>(R.id.btnNewGame).setOnClickListener { reset() }
         findViewById<TextView>(R.id.btnSettings).setOnClickListener { showSettings() }
+        bindUndoButton { onUndo() }
         findViewById<TextView>(R.id.btnHint).setOnClickListener { onHint() }
         findViewById<TextView>(R.id.btnBack).setOnClickListener { if (!dialogs.back()) finish() }
         if (!restoreState()) reset()
@@ -87,6 +90,7 @@ class GuandanActivity : AppCompatActivity() {
     private fun reset() {
         aiGen++
         aiRunning = false
+        undo.clear()
         hands = GdRules.deal(Random(System.nanoTime()))
         turn = 0; currentPlay = null; currentSeat = -1; passCount = 0; winnerTeam = 0; over = false
         finished = BooleanArray(4)
@@ -107,11 +111,10 @@ class GuandanActivity : AppCompatActivity() {
         return GdRules.evaluate(cards)
     }
 
-    private fun persist() {
-        if (!::tvStatus.isInitialized) return
+    private fun exportSnapshot(): String {
         var mask = 0
         for (s in 0..3) if (finished[s]) mask = mask or (1 shl s)
-        val text = listOf(
+        return listOf(
             hands.joinToString(";") { h -> h.joinToString(",") { it.id.toString() } },
             turn.toString(), currentSeat.toString(), passCount.toString(), winnerTeam.toString(),
             (if (over) 1 else 0).toString(),
@@ -119,11 +122,15 @@ class GuandanActivity : AppCompatActivity() {
             mask.toString(),
             if (finishOrder.isEmpty()) "-" else finishOrder.joinToString(",")
         ).joinToString("|")
-        GameStore.put(this, "guandan_state", text)
     }
 
-    private fun restoreState(): Boolean {
-        val raw = GameStore.get(this, "guandan_state") ?: return false
+    private fun persist() {
+        if (!::tvStatus.isInitialized) return
+        GameStore.put(this, "guandan_state", exportSnapshot())
+    }
+
+    private fun restoreState(raw: String? = GameStore.get(this, "guandan_state")): Boolean {
+        if (raw == null) return false
         val p = raw.split("|", limit = 9)
         if (p.size < 7) return false
         val handParts = p[0].split(";")
@@ -215,8 +222,10 @@ class GuandanActivity : AppCompatActivity() {
         handRow.removeAllViews()
         val sorted = hands[0].sortedWith(compareBy<GdCard> { it.value }.thenBy { it.suit }.thenBy { it.id })
         for (c in sorted) {
+            val land = PopularUi.isLandscape(this)
             val v = CardArtView(this)
-            val w = CardTableUi.dp(this, 44); val h = CardTableUi.dp(this, 62)
+            val w = CardTableUi.dp(this, if (land) 36 else 44)
+            val h = CardTableUi.dp(this, if (land) 50 else 62)
             v.layoutParams = LinearLayout.LayoutParams(w, h).apply {
                 val m = CardTableUi.dp(this@GuandanActivity, 1)
                 setMargins(m, 0, m, 0)
@@ -321,6 +330,7 @@ class GuandanActivity : AppCompatActivity() {
         if (!GdRules.canBeat(p, currentPlay)) {
             Toast.makeText(this, "压不过当前牌（${GdRules.patternLabel(currentPlay!!)}），换更大的同型牌或炸弹", Toast.LENGTH_LONG).show(); return
         }
+        undo.record(exportSnapshot())
         aiGen++
         selectedIds.clear()
         doPlay(0, p)
@@ -332,10 +342,19 @@ class GuandanActivity : AppCompatActivity() {
         if (over) return
         if (turn != 0) { Toast.makeText(this, "还没轮到你", Toast.LENGTH_SHORT).show(); return }
         if (currentPlay == null) { Toast.makeText(this, "你是领牌方，必须出牌", Toast.LENGTH_SHORT).show(); return }
+        undo.record(exportSnapshot())
         selectedIds.clear()
         doPass(0)
         updateUi()
         startAiIfNeeded()
+    }
+
+    private fun onUndo() {
+        val snap = undo.pop()
+        if (snap == null) { toastUndoEmpty(); return }
+        aiGen++
+        aiRunning = false
+        if (!restoreState(snap)) toastUndoEmpty()
     }
 
     private fun onHint() {

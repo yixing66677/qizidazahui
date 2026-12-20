@@ -44,6 +44,7 @@ class JieqiActivity : AppCompatActivity() {
     private lateinit var tvStatus: TextView
     private lateinit var dialogs: DialogManager
     private var cfg = OtherPlayConfig()
+    private val undo = SnapshotUndo()
     private val boardKey = "jieqi"
     private var hintGen = 0
 
@@ -70,24 +71,27 @@ class JieqiActivity : AppCompatActivity() {
             visibility = View.VISIBLE
             setOnClickListener { showConfig(false) }
         }
+        bindUndoButton { onUndo() }
         findViewById<TextView>(R.id.btnHint).setOnClickListener { onHint() }
         findViewById<TextView>(R.id.btnBack).setOnClickListener { if (!dialogs.back()) finish() }
         if (!restoreState()) reset()
     }
 
+    private fun exportSnapshot(): String = listOf(
+        state.board.joinToString(","),
+        state.revealed.joinToString("") { if (it) "1" else "0" },
+        state.origin.joinToString(","),
+        turn.toString(), if (over) "1" else "0", message.replace("|", "｜")
+    ).joinToString("|")
+
     private fun persist() {
         if (!::boardView.isInitialized || !::tvStatus.isInitialized || !::state.isInitialized) return
-        val text = listOf(
-            state.board.joinToString(","),
-            state.revealed.joinToString("") { if (it) "1" else "0" },
-            state.origin.joinToString(","),
-            turn.toString(), if (over) "1" else "0", message.replace("|", "｜")
-        ).joinToString("|")
-        GameStore.put(this, "jieqi_state", text)
+        GameStore.put(this, "jieqi_state", exportSnapshot())
     }
 
-    private fun restoreState(): Boolean {
-        val p = GameStore.get(this, "jieqi_state")?.split("|", limit = 6) ?: return false
+    private fun restoreState(raw: String? = GameStore.get(this, "jieqi_state")): Boolean {
+        if (raw == null) return false
+        val p = raw.split("|", limit = 6)
         if (p.size < 6) return false
         val b = p[0].split(",").map { it.toIntOrNull() ?: return false }
         val o = p[2].split(",").map { it.toIntOrNull() ?: return false }
@@ -127,6 +131,7 @@ class JieqiActivity : AppCompatActivity() {
 
     private fun reset() {
         hintGen++
+        undo.clear()
         state = JieqiRules.initialState()
         turn = if (cfg.secondFirst) 2 else 1
         selected = -1; over = false; message = ""
@@ -235,12 +240,28 @@ class JieqiActivity : AppCompatActivity() {
         val i = idx(r, c)
         if (selected >= 0) {
             val mv = legalMoves(side).firstOrNull { it.first == selected && it.second == i }
-            if (mv != null) { applyMove(mv.first, mv.second); return }
+            if (mv != null) {
+                undo.record(exportSnapshot())
+                applyMove(mv.first, mv.second)
+                return
+            }
         }
         hintGen++
         clearHint()
         selected = if (this.side(state.board[i]) == side) i else -1
         update()
+    }
+
+    private fun onUndo() {
+        if (selected >= 0) {
+            selected = -1; hintGen++; clearHint()
+            Toast.makeText(this, "已取消棋子选择", Toast.LENGTH_SHORT).show()
+            update()
+            return
+        }
+        val snap = undo.pop()
+        if (snap == null) { toastUndoEmpty(); return }
+        if (!restoreState(snap)) toastUndoEmpty()
     }
 
     private fun update() {

@@ -34,6 +34,7 @@ class HiveActivity : AppCompatActivity() {
     private lateinit var tvStatus: TextView
     private lateinit var dialogs: DialogManager
     private var cfg = OtherPlayConfig()
+    private val undo = SnapshotUndo()
     private val boardKey = "hive"
     private val firstLabels = listOf("浅色方先手（第1手落在原点）", "深色方先手")
 
@@ -61,6 +62,7 @@ class HiveActivity : AppCompatActivity() {
             visibility = View.VISIBLE
             setOnClickListener { showConfig(false) }
         }
+        bindUndoButton { onUndo() }
         findViewById<TextView>(R.id.btnHint).setOnClickListener { onHint() }
         findViewById<TextView>(R.id.btnBack).setOnClickListener { if (!dialogs.back()) finish() }
         if (!restoreState()) reset()
@@ -90,6 +92,7 @@ class HiveActivity : AppCompatActivity() {
     private fun reset() {
         aiGen++; hintGen++
         aiRunning = false
+        undo.clear()
         state = HiveRules.initial(if (cfg.secondFirst) 1 else 0)
         clearSel(); lastNote = ""
         update()
@@ -103,17 +106,22 @@ class HiveActivity : AppCompatActivity() {
         return sb.toString()
     }
 
-    private fun persist() {
-        if (!::view.isInitialized) return
+    private fun exportSnapshot(): String {
         val cellsStr = state.cells.entries.joinToString(";") { (k, ids) ->
             "${Hex.qOf(k)},${Hex.rOf(k)}:" + ids.joinToString(",")
         }
         val repStr = state.repCounts.entries.joinToString(";") { "${it.key}:${it.value}" }
-        GameStore.put(this, "hive_state", "$cellsStr|${state.turn}|${if (state.over) 1 else 0}|${state.winner}|$repStr")
+        return "$cellsStr|${state.turn}|${if (state.over) 1 else 0}|${state.winner}|$repStr"
     }
 
-    private fun restoreState(): Boolean {
-        val p = GameStore.get(this, "hive_state")?.split("|", limit = 5) ?: return false
+    private fun persist() {
+        if (!::view.isInitialized) return
+        GameStore.put(this, "hive_state", exportSnapshot())
+    }
+
+    private fun restoreState(raw: String? = GameStore.get(this, "hive_state")): Boolean {
+        if (raw == null) return false
+        val p = raw.split("|", limit = 5)
         if (p.size < 4) return false
         val newState = HiveState()
         val seen = BooleanArray(22)
@@ -255,7 +263,11 @@ class HiveActivity : AppCompatActivity() {
             selectedBoard >= 0 -> all.firstOrNull { !it.place && it.pieceId == selectedBoard && it.to == cell }
             else -> null
         }
-        if (chosen != null) { doMove(chosen); return }
+        if (chosen != null) {
+            undo.record(exportSnapshot())
+            doMove(chosen)
+            return
+        }
         // 点自己的顶层棋子：选中 / 取消
         val top = state.topAt(cell)
         if (top != null && HiveRules.ownerOf(top) == seat) {
@@ -274,6 +286,19 @@ class HiveActivity : AppCompatActivity() {
         }
         // 点空处：取消选择
         if (selectedReserve >= 0 || selectedBoard >= 0) { clearSel(); updateViewOnly() }
+    }
+
+    private fun onUndo() {
+        if (selectedReserve >= 0 || selectedBoard >= 0) {
+            clearSel(); hintGen++
+            Toast.makeText(this, "已取消当前选择", Toast.LENGTH_SHORT).show()
+            updateViewOnly()
+            return
+        }
+        val snap = undo.pop()
+        if (snap == null) { toastUndoEmpty(); return }
+        aiGen++; hintGen++
+        if (!restoreState(snap)) toastUndoEmpty()
     }
 
     private fun doMove(m: HiveMove) {

@@ -90,6 +90,7 @@ class SudokuActivity : AppCompatActivity() {
             text = "检查"
             setOnClickListener { checkBoard() }
         }
+        bindUndoButton { undo() }
         findViewById<TextView>(R.id.btnHint).setOnClickListener { onHint() }
         findViewById<TextView>(R.id.btnBack).setOnClickListener { if (!dialogs.back()) finish() }
         if (!restoreState()) newPuzzle()

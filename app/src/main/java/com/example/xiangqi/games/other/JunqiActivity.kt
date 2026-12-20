@@ -51,6 +51,7 @@ class JunqiActivity : AppCompatActivity() {
     private lateinit var tvStatus: TextView
     private lateinit var dialogs: DialogManager
     private var cfg = OtherPlayConfig()
+    private val undo = SnapshotUndo()
     private val boardKey = "junqi"
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -72,22 +73,25 @@ class JunqiActivity : AppCompatActivity() {
             visibility = View.VISIBLE
             setOnClickListener { showConfig(resetAfter = false) }
         }
+        bindUndoButton { onUndo() }
         findViewById<TextView>(R.id.btnHint).setOnClickListener { onHint() }
         findViewById<TextView>(R.id.btnBack).setOnClickListener { if (!dialogs.back()) finish() }
         if (!restoreState()) reset()
     }
 
+    private fun exportSnapshot(): String = listOf(
+        board.joinToString(","), turn.toString(), lastFrom.toString(), lastTo.toString(),
+        if (over) "1" else "0", message.replace("|", "｜")
+    ).joinToString("|")
+
     private fun persist() {
         if (!::boardView.isInitialized || !::tvStatus.isInitialized) return
-        val text = listOf(
-            board.joinToString(","), turn.toString(), lastFrom.toString(), lastTo.toString(),
-            if (over) "1" else "0", message.replace("|", "｜")
-        ).joinToString("|")
-        GameStore.put(this, "junqi_state", text)
+        GameStore.put(this, "junqi_state", exportSnapshot())
     }
 
-    private fun restoreState(): Boolean {
-        val p = GameStore.get(this, "junqi_state")?.split("|", limit = 6) ?: return false
+    private fun restoreState(raw: String? = GameStore.get(this, "junqi_state")): Boolean {
+        if (raw == null) return false
+        val p = raw.split("|", limit = 6)
         if (p.size < 6) return false
         val vals = p[0].split(",").map { it.toIntOrNull() ?: return false }
         if (vals.size != JunqiRules.N || vals.any { it !in -12..12 }) return false
@@ -130,6 +134,7 @@ class JunqiActivity : AppCompatActivity() {
     private fun reset() {
         aiGen++
         hintGen++
+        undo.clear()
         board = JunqiRules.initialState()
         turn = if (cfg.secondFirst) -1 else 1
         selected = -1; lastFrom = -1; lastTo = -1; over = false; message = ""
@@ -229,12 +234,29 @@ class JunqiActivity : AppCompatActivity() {
         val side = turn
         if (selected >= 0) {
             val mv = JunqiRules.legalMoves(board, side).firstOrNull { it.from == selected && it.to == i }
-            if (mv != null) { doMove(mv, side); return }
+            if (mv != null) {
+                undo.record(exportSnapshot())
+                doMove(mv, side)
+                return
+            }
         }
         hintGen++
         clearHint()
         selected = if (JunqiRules.side(board[i]) == side) i else -1
         update()
+    }
+
+    private fun onUndo() {
+        if (selected >= 0) {
+            selected = -1; hintGen++; clearHint()
+            Toast.makeText(this, "已取消棋子选择", Toast.LENGTH_SHORT).show()
+            update()
+            return
+        }
+        val snap = undo.pop()
+        if (snap == null) { toastUndoEmpty(); return }
+        aiGen++; hintGen++
+        if (!restoreState(snap)) toastUndoEmpty()
     }
 
     private fun update() {

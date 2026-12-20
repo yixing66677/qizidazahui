@@ -104,7 +104,23 @@ object CardTableUi {
     }
 
     fun actionButton(ctx: Context, text: String, onClick: () -> Unit): TextView =
-        PopularUi.button(ctx, text, 15f, onClick)
+        PopularUi.button(ctx, text, 15f, onClick).apply {
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            if (PopularUi.isLandscape(ctx)) {
+                textSize = 13f
+                minHeight = dp(ctx, 32)
+                setPadding(dp(ctx, 3), dp(ctx, 4), dp(ctx, 3), dp(ctx, 4))
+                (layoutParams as? LinearLayout.LayoutParams)?.apply {
+                    setMargins(dp(ctx, 2), dp(ctx, 2), dp(ctx, 2), dp(ctx, 2))
+                }
+            } else {
+                setPadding(dp(ctx, 4), dp(ctx, 7), dp(ctx, 4), dp(ctx, 7))
+                (layoutParams as? LinearLayout.LayoutParams)?.apply {
+                    setMargins(dp(ctx, 3), dp(ctx, 3), dp(ctx, 3), dp(ctx, 3))
+                }
+            }
+        }
 
     fun rankName(rank: Int): String = when (rank) {
         1 -> "A"; 11 -> "J"; 12 -> "Q"; 13 -> "K"; else -> rank.toString()

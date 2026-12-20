@@ -41,6 +41,7 @@ class HavannahActivity : AppCompatActivity() {
     private lateinit var tvStatus: TextView
     private lateinit var dialogs: DialogManager
     private var cfg = OtherPlayConfig()
+    private val undo = SnapshotUndo()
     private val boardKey = "havannah"
     private val firstLabels = listOf("红方先走", "蓝方先走")
 
@@ -65,18 +66,23 @@ class HavannahActivity : AppCompatActivity() {
             visibility = View.VISIBLE
             setOnClickListener { showConfig(false) }
         }
+        bindUndoButton { onUndo() }
         findViewById<TextView>(R.id.btnHint).setOnClickListener { onHint() }
         findViewById<TextView>(R.id.btnBack).setOnClickListener { if (!dialogs.back()) finish() }
         if (!restoreState()) reset()
     }
 
+    private fun exportSnapshot(): String =
+        board.joinToString(",") + "|" + turn + "|" + (if (over) 1 else 0) + "|" + winner
+
     private fun persist() {
         if (!::view.isInitialized) return
-        GameStore.put(this, "havannah_state", board.joinToString(",") + "|" + turn + "|" + (if (over) 1 else 0) + "|" + winner)
+        GameStore.put(this, "havannah_state", exportSnapshot())
     }
 
-    private fun restoreState(): Boolean {
-        val p = GameStore.get(this, "havannah_state")?.split("|", limit = 4) ?: return false
+    private fun restoreState(raw: String? = GameStore.get(this, "havannah_state")): Boolean {
+        if (raw == null) return false
+        val p = raw.split("|", limit = 4)
         if (p.size < 4) return false
         val b = p[0].split(",").map { it.toIntOrNull() ?: return false }
         if (b.size != HavannahRules.CELL_COUNT || b.any { it !in 0..2 }) return false
@@ -112,6 +118,7 @@ class HavannahActivity : AppCompatActivity() {
 
     private fun reset() {
         aiGen++; hintGen++
+        undo.clear()
         board = IntArray(HavannahRules.CELL_COUNT)
         turn = if (cfg.secondFirst) 2 else 1
         over = false; winner = 0; hint = -1
@@ -134,9 +141,17 @@ class HavannahActivity : AppCompatActivity() {
     private fun onTap(idx: Int) {
         if (over || !isHumanTurn() || board[idx] != 0) return
         hintGen++
+        undo.record(exportSnapshot())
         place(idx, turn)
         update()
         if (!over && !cfg.pvp && turn == 2) aiTurn()
+    }
+
+    private fun onUndo() {
+        val snap = undo.pop()
+        if (snap == null) { toastUndoEmpty(); return }
+        aiGen++; hintGen++
+        if (!restoreState(snap)) toastUndoEmpty()
     }
 
     private fun aiBudget(): Long = when (cfg.aiLevel) { 0 -> 160L; 2 -> 1100L; else -> 520L }

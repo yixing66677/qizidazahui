@@ -42,6 +42,7 @@ class QuoridorActivity : AppCompatActivity() {
     private lateinit var tvStatus: TextView
     private lateinit var dialogs: DialogManager
     private var cfg = OtherPlayConfig()
+    private val undo = SnapshotUndo()
     private val boardKey = "quoridor"
     private val firstLabels = listOf("红方先走（下方）", "蓝方先走（上方）")
 
@@ -70,24 +71,27 @@ class QuoridorActivity : AppCompatActivity() {
             visibility = View.VISIBLE
             setOnClickListener { toggleWallOrientation() }
         }
+        bindUndoButton { onUndo() }
         findViewById<TextView>(R.id.btnHint).setOnClickListener { onHint() }
         findViewById<TextView>(R.id.btnBack).setOnClickListener { if (!dialogs.back()) finish() }
         if (!restoreState()) reset()
     }
 
+    private fun exportSnapshot(): String = listOf(
+        pawns.joinToString(","), walls.joinToString(","), turn.toString(),
+        (if (over) 1 else 0).toString(), winner.toString(), (if (wallHorizontal) 1 else 0).toString(),
+        hWalls.joinToString("") { if (it) "1" else "0" },
+        vWalls.joinToString("") { if (it) "1" else "0" }
+    ).joinToString("|")
+
     private fun persist() {
         if (!::view.isInitialized) return
-        val text = listOf(
-            pawns.joinToString(","), walls.joinToString(","), turn.toString(),
-            (if (over) 1 else 0).toString(), winner.toString(), (if (wallHorizontal) 1 else 0).toString(),
-            hWalls.joinToString("") { if (it) "1" else "0" },
-            vWalls.joinToString("") { if (it) "1" else "0" }
-        ).joinToString("|")
-        GameStore.put(this, "quoridor_state", text)
+        GameStore.put(this, "quoridor_state", exportSnapshot())
     }
 
-    private fun restoreState(): Boolean {
-        val p = GameStore.get(this, "quoridor_state")?.split("|", limit = 8) ?: return false
+    private fun restoreState(raw: String? = GameStore.get(this, "quoridor_state")): Boolean {
+        if (raw == null) return false
+        val p = raw.split("|", limit = 8)
         if (p.size < 8) return false
         val pn = p[0].split(",").map { it.toIntOrNull() ?: return false }
         val wl = p[1].split(",").map { it.toIntOrNull() ?: return false }
@@ -130,6 +134,7 @@ class QuoridorActivity : AppCompatActivity() {
 
     private fun reset() {
         aiGen++; hintGen++
+        undo.clear()
         pawns = QuoridorRules.initialPawns()
         walls = QuoridorRules.initialWallsLeft()
         hWalls = BooleanArray(64); vWalls = BooleanArray(64)
@@ -164,6 +169,7 @@ class QuoridorActivity : AppCompatActivity() {
         val legal = QuoridorRules.pawnMoves(pawns[side - 1], pawns[3 - side - 1], hWalls, vWalls)
         if (idx in legal) {
             clearHint()
+            undo.record(exportSnapshot())
             pawns[side - 1] = idx
             afterMove(side)
         } else if (idx == pawns[side - 1]) {
@@ -185,9 +191,17 @@ class QuoridorActivity : AppCompatActivity() {
             Toast.makeText(this, "这里不能放：会挡死某方去路，或与已有围栏交叉；点「切换围栏」改方向", Toast.LENGTH_LONG).show(); return
         }
         clearHint()
+        undo.record(exportSnapshot())
         QuoridorRules.applyWall(kind, wr, wc, hWalls, vWalls)
         walls[side - 1]--
         afterMove(side)
+    }
+
+    private fun onUndo() {
+        val snap = undo.pop()
+        if (snap == null) { toastUndoEmpty(); return }
+        aiGen++; hintGen++
+        if (!restoreState(snap)) toastUndoEmpty()
     }
 
     private fun afterMove(side: Int) {
@@ -253,7 +267,7 @@ class QuoridorActivity : AppCompatActivity() {
     private fun update() {
         view.setData(pawns, hWalls, vWalls, hint, wallHorizontal, showLegal = !over && isHumanTurn())
         val wallBtn = findViewById<TextView>(R.id.btnExtra)
-        wallBtn.text = if (wallHorizontal) "围栏：横" else "围栏：竖"
+        wallBtn.text = if (wallHorizontal) "横墙" else "竖墙"
         val wallInfo = "围栏 红${walls[0]} / 蓝${walls[1]}"
         val h = hint
         tvStatus.text = when {

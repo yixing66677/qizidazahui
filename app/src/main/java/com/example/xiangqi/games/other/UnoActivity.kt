@@ -13,6 +13,7 @@ import com.example.xiangqi.DialogManager
 import com.example.xiangqi.OptionRow
 import com.example.xiangqi.R
 import com.example.xiangqi.core.GameStore
+import com.example.xiangqi.games.popular.PopularUi
 import com.example.xiangqi.i18n.Toast
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -42,6 +43,7 @@ class UnoActivity : AppCompatActivity() {
     private val boardKey = "uno"
     private var aiGen = 0
     private var aiRunning = false
+    private val undo = SnapshotUndo()
     private val rng = Random(System.nanoTime())
     private lateinit var dialogs: DialogManager
     private lateinit var tvOpp: TextView
@@ -77,6 +79,7 @@ class UnoActivity : AppCompatActivity() {
         actionBar.addView(btnPlay); actionBar.addView(btnDraw)
         findViewById<TextView>(R.id.tvTableInfo).visibility = View.GONE
         val host = findViewById<FrameLayout>(R.id.centralHost)
+        val land = PopularUi.isLandscape(this)
         val center = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
@@ -84,11 +87,15 @@ class UnoActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT
             )
         }
-        val cardW = CardTableUi.dp(this, 52); val cardH = CardTableUi.dp(this, 76)
+        val cardW = CardTableUi.dp(this, if (land) 40 else 50)
+        val cardH = CardTableUi.dp(this, if (land) 58 else 74)
+        val sidePad = CardTableUi.dp(this, if (land) 4 else 8)
+        val labelSize = if (land) 11f else 12f
+        val labelTop = CardTableUi.dp(this, if (land) 1 else 3)
         // 抽牌堆
         val colDraw = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
-            setPadding(CardTableUi.dp(this@UnoActivity, 8), 0, CardTableUi.dp(this@UnoActivity, 8), 0)
+            setPadding(sidePad, 0, sidePad, 0)
         }
         drawView = UnoCardView(this).apply {
             layoutParams = LinearLayout.LayoutParams(cardW, cardH)
@@ -96,34 +103,36 @@ class UnoActivity : AppCompatActivity() {
             setOnClickListener { humanDraw() }
         }
         tvDrawLabel = TextView(this).apply {
-            text = "牌堆"; textSize = 12f; setTextColor(Color.parseColor("#FFFFE082")); gravity = Gravity.CENTER
-            setPadding(0, CardTableUi.dp(this@UnoActivity, 3), 0, 0)
+            text = "牌堆"; textSize = labelSize; setTextColor(Color.parseColor("#FFFFE082")); gravity = Gravity.CENTER
+            setPadding(0, labelTop, 0, 0)
         }
         colDraw.addView(drawView); colDraw.addView(tvDrawLabel)
         // 弃牌堆
         val colDiscard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
-            setPadding(CardTableUi.dp(this@UnoActivity, 8), 0, CardTableUi.dp(this@UnoActivity, 8), 0)
+            setPadding(sidePad, 0, sidePad, 0)
         }
         discardView = UnoCardView(this).apply {
             layoutParams = LinearLayout.LayoutParams(cardW, cardH)
         }
         val tvDiscardLabel = TextView(this).apply {
-            text = "弃牌堆"; textSize = 12f; setTextColor(Color.parseColor("#FFFFE082")); gravity = Gravity.CENTER
-            setPadding(0, CardTableUi.dp(this@UnoActivity, 3), 0, 0)
+            text = "弃牌堆"; textSize = labelSize; setTextColor(Color.parseColor("#FFFFE082")); gravity = Gravity.CENTER
+            setPadding(0, labelTop, 0, 0)
         }
         colDiscard.addView(discardView); colDiscard.addView(tvDiscardLabel)
         // 当前颜色与方向
         tvColorInfo = TextView(this).apply {
-            textSize = 14f; gravity = Gravity.CENTER; setTypeface(typeface, android.graphics.Typeface.BOLD)
-            setLineSpacing(0f, 1.15f)
-            setPadding(CardTableUi.dp(this@UnoActivity, 10), 0, CardTableUi.dp(this@UnoActivity, 6), 0)
+            textSize = if (land) 12f else 14f; gravity = Gravity.CENTER; setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setLineSpacing(0f, 1.05f)
+            setPadding(CardTableUi.dp(this@UnoActivity, if (land) 6 else 10), 0,
+                CardTableUi.dp(this@UnoActivity, if (land) 4 else 6), 0)
         }
         center.addView(colDraw); center.addView(colDiscard); center.addView(tvColorInfo)
         host.addView(center)
         findViewById<TextView>(R.id.btnNewGame).setOnClickListener { reset() }
         findViewById<TextView>(R.id.btnSettings).setOnClickListener { showSettings() }
         findViewById<TextView>(R.id.btnHint).setOnClickListener { onHint() }
+        bindUndoButton { onUndo() }
         findViewById<TextView>(R.id.btnBack).setOnClickListener { if (!dialogs.back()) finish() }
         if (!restoreState()) reset()
     }
@@ -143,6 +152,7 @@ class UnoActivity : AppCompatActivity() {
     private fun reset() {
         aiGen++
         aiRunning = false
+        undo.clear()
         hands = Array(4) { mutableListOf() }
         deck.clear(); discard.clear()
         deck.addAll(UnoRules.fullDeck().shuffled(rng))
@@ -158,20 +168,23 @@ class UnoActivity : AppCompatActivity() {
         updateAll()
     }
 
-    private fun persist() {
-        if (!::tvStatus.isInitialized) return
+    private fun exportSnapshot(): String {
         fun str(list: List<UnoCard>) = list.joinToString(",") { it.id.toString() }
         val msg = lastAction.replace("|", " ").replace("\n", " ")
-        val text = listOf(
+        return listOf(
             hands.joinToString(";") { str(it) }, str(deck), str(discard),
             currentColor.toString(), direction.toString(), turn.toString(),
             (if (over) 1 else 0).toString(), winnerSeat.toString(), msg, pendingDrawId.toString()
         ).joinToString("|")
-        GameStore.put(this, "uno_state", text)
     }
 
-    private fun restoreState(): Boolean {
-        val raw = GameStore.get(this, "uno_state") ?: return false
+    private fun persist() {
+        if (!::tvStatus.isInitialized) return
+        GameStore.put(this, "uno_state", exportSnapshot())
+    }
+
+    private fun restoreState(raw: String? = GameStore.get(this, "uno_state")): Boolean {
+        if (raw == null) return false
         val p = raw.split("|", limit = 10)
         if (p.size < 9) return false
         fun parse(s: String): List<UnoCard>? {
@@ -246,10 +259,12 @@ class UnoActivity : AppCompatActivity() {
         handRow.removeAllViews()
         val sorted = hands[0].sortedWith(compareBy<UnoCard> { if (it.color < 0) 4 else it.color }.thenBy { it.kind.ordinal }.thenBy { it.num }.thenBy { it.id })
         for (c in sorted) {
+            val land = PopularUi.isLandscape(this)
             val v = UnoCardView(this)
-            val w = CardTableUi.dp(this, 44); val h = CardTableUi.dp(this, 64)
+            val w = CardTableUi.dp(this, if (land) 38 else 44)
+            val h = CardTableUi.dp(this, if (land) 52 else 64)
             v.layoutParams = LinearLayout.LayoutParams(w, h).apply {
-                val m = CardTableUi.dp(this@UnoActivity, 2)
+                val m = CardTableUi.dp(this@UnoActivity, if (land) 1 else 2)
                 setMargins(m, 0, m, 0)
             }
             v.setCard(c, c.id == selectedId)
@@ -295,7 +310,12 @@ class UnoActivity : AppCompatActivity() {
             2 -> Color.parseColor("#C8E6C9"); else -> Color.parseColor("#BBDEFB")
         }
         tvColorInfo.setTextColor(tint)
-        tvColorInfo.text = "当前颜色\n${UnoRules.COLOR_NAMES[currentColor]}\n方向：${if (direction == 1) "顺时针" else "逆时针"}"
+        tvColorInfo.text = if (PopularUi.isLandscape(this)) {
+            "颜色：${UnoRules.COLOR_NAMES[currentColor]}\n" +
+                (if (direction == 1) "方向：顺时针 ↻" else "方向：逆时针 ↺")
+        } else {
+            "当前颜色\n${UnoRules.COLOR_NAMES[currentColor]}\n方向：${if (direction == 1) "顺时针" else "逆时针"}"
+        }
         tvOpp.text = "电脑A ${hands[1].size}张 · 电脑B ${hands[2].size}张 · 电脑C ${hands[3].size}张"
         updateStatusOnly()
     }
@@ -347,6 +367,7 @@ class UnoActivity : AppCompatActivity() {
             dialogs.showOptionPanel("选择万能牌颜色", listOf(OptionRow("指定颜色", UnoRules.COLOR_NAMES.toList(), 0))) { rows ->
                 val color = rows[0].index.coerceIn(0, 3)
                 if (over || turn != 0 || hands[0].none { it.id == card.id }) return@showOptionPanel
+                undo.record(exportSnapshot())
                 aiGen++
                 selectedId = -1
                 playCard(0, card, color)
@@ -355,6 +376,7 @@ class UnoActivity : AppCompatActivity() {
             }
             return
         }
+        undo.record(exportSnapshot())
         aiGen++
         selectedId = -1
         playCard(0, card, card.color)
@@ -367,6 +389,7 @@ class UnoActivity : AppCompatActivity() {
         if (turn != 0) { Toast.makeText(this, "还没轮到你", Toast.LENGTH_SHORT).show(); return }
         if (pendingDrawId >= 0) {
             // 已抽到一张能出的牌，玩家选择不出，结束回合
+            undo.record(exportSnapshot())
             aiGen++
             pendingDrawId = -1; selectedId = -1
             lastAction = "你选择不出"
@@ -378,6 +401,7 @@ class UnoActivity : AppCompatActivity() {
         if (hands[0].any { UnoRules.canPlay(it, topCard(), currentColor) }) {
             Toast.makeText(this, "手里有能接上的牌，必须先出牌（可点「提示」）", Toast.LENGTH_LONG).show(); return
         }
+        undo.record(exportSnapshot())
         aiGen++
         selectedId = -1
         val before = hands[0].size
@@ -394,6 +418,14 @@ class UnoActivity : AppCompatActivity() {
         turn = UnoRules.nextSeat(0, direction, 1)
         updateAll()
         startAiIfNeeded()
+    }
+
+    private fun onUndo() {
+        val snap = undo.pop()
+        if (snap == null) { toastUndoEmpty(); return }
+        aiGen++
+        aiRunning = false
+        if (!restoreState(snap)) toastUndoEmpty()
     }
 
     private fun onHint() {

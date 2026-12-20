@@ -14,22 +14,25 @@
             android:id="@+id/tvTitle"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:ellipsize="end"
             android:gravity="center"
-            android:paddingTop="8dp"
-            android:paddingBottom="2dp"
+            android:maxLines="1"
+            android:paddingTop="4dp"
+            android:paddingBottom="1dp"
             android:textColor="#FFEFE3C2"
-            android:textSize="17sp"
+            android:textSize="15sp"
             android:textStyle="bold" />
 
         <TextView
             android:id="@+id/tvOpp"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:ellipsize="end"
             android:gravity="center"
-            android:paddingTop="1dp"
-            android:paddingBottom="2dp"
+            android:maxLines="1"
+            android:paddingBottom="1dp"
             android:textColor="#FFF3E0"
-            android:textSize="13sp" />
+            android:textSize="12sp" />
 
         <FrameLayout
             android:id="@+id/centralHost"
@@ -53,12 +56,13 @@
             android:id="@+id/tvStatus"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:ellipsize="end"
             android:gravity="center"
             android:maxLines="2"
-            android:paddingTop="3dp"
-            android:paddingBottom="3dp"
+            android:paddingTop="2dp"
+            android:paddingBottom="2dp"
             android:textColor="#FFEFE3C2"
-            android:textSize="14sp" />
+            android:textSize="13sp" />
 
         <HorizontalScrollView
             android:id="@+id/handScroll"
@@ -74,10 +78,10 @@
                 android:layout_height="wrap_content"
                 android:gravity="center_vertical"
                 android:orientation="horizontal"
-                android:paddingLeft="8dp"
-                android:paddingTop="6dp"
-                android:paddingRight="8dp"
-                android:paddingBottom="6dp" />
+                android:paddingLeft="6dp"
+                android:paddingTop="2dp"
+                android:paddingRight="6dp"
+                android:paddingBottom="2dp" />
         </HorizontalScrollView>
 
         <LinearLayout
@@ -86,19 +90,20 @@
             android:layout_height="wrap_content"
             android:gravity="center"
             android:orientation="horizontal"
-            android:paddingLeft="6dp"
-            android:paddingRight="6dp" />
+            android:paddingLeft="4dp"
+            android:paddingRight="4dp" />
 
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="horizontal"
-            android:padding="5dp">
+            android:padding="3dp">
 
-            <TextView android:id="@+id/btnNewGame" style="@style/ActionButton" android:text="@string/btn_new_game" />
-            <TextView android:id="@+id/btnSettings" style="@style/ActionButton" android:text="设置" />
-            <TextView android:id="@+id/btnHint" style="@style/ActionButton" android:text="提示" />
-            <TextView android:id="@+id/btnBack" style="@style/ActionButton" android:text="@string/btn_back" />
+            <TextView android:id="@+id/btnNewGame" style="@style/CompactActionButton" android:text="@string/btn_new_game" />
+            <TextView android:id="@+id/btnSettings" style="@style/CompactActionButton" android:text="设置" />
+            <TextView android:id="@+id/btnUndo" style="@style/CompactActionButton" android:text="撤回" />
+            <TextView android:id="@+id/btnHint" style="@style/CompactActionButton" android:text="提示" />
+            <TextView android:id="@+id/btnBack" style="@style/CompactActionButton" android:text="@string/btn_back" />
         </LinearLayout>
     </LinearLayout>
 

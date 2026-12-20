@@ -89,9 +89,10 @@ class SokobanActivity : AppCompatActivity() {
         }
         findViewById<TextView>(R.id.btnExtra).apply {
             visibility = View.VISIBLE
-            text = "电脑走一步"
+            text = "帮走"
             setOnClickListener { computerStep() }
         }
+        bindUndoButton { undo() }
         findViewById<TextView>(R.id.btnHint).setOnClickListener { onHint() }
         findViewById<TextView>(R.id.btnBack).setOnClickListener { if (!dialogs.back()) finish() }
         if (!restoreState()) loadLevel(0)

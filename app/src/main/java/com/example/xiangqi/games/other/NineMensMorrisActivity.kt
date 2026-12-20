@@ -49,6 +49,7 @@ class NineMensMorrisActivity : AppCompatActivity() {
     private lateinit var tvStatus: TextView
     private lateinit var dialogs: DialogManager
     private var cfg = OtherPlayConfig()
+    private val undo = SnapshotUndo()
     private val boardKey = "nine_mens"
     private val firstLabels = listOf("黑方先走", "白方先走")
 
@@ -74,28 +75,32 @@ class NineMensMorrisActivity : AppCompatActivity() {
             visibility = View.VISIBLE
             setOnClickListener { showConfig(false) }
         }
+        bindUndoButton { onUndo() }
         findViewById<TextView>(R.id.btnHint).setOnClickListener { onHint() }
         findViewById<TextView>(R.id.btnBack).setOnClickListener { if (!dialogs.back()) finish() }
         if (!restoreState()) reset()
     }
 
-    private fun persist() {
-        if (!::boardView.isInitialized || !::tvStatus.isInitialized) return
+    private fun exportSnapshot(): String {
         val pos = posCount.entries.joinToString(";") {
             URLEncoder.encode(it.key, "UTF-8") + "=" + it.value
         }
-        val text = listOf(
+        return listOf(
             board.joinToString(","), "${hand[0]},${hand[1]}", turn.toString(),
             if (pendingRemove) "1" else "0", selected.toString(),
             if (over) "1" else "0", message.replace("|", "｜"), quietPlies.toString(),
             pendingAiRemove.toString(), pos
         ).joinToString("|")
-        GameStore.put(this, "nine_mens_state", text)
     }
 
-    private fun restoreState(): Boolean {
+    private fun persist() {
+        if (!::boardView.isInitialized || !::tvStatus.isInitialized) return
+        GameStore.put(this, "nine_mens_state", exportSnapshot())
+    }
+
+    private fun restoreState(raw: String? = GameStore.get(this, "nine_mens_state")): Boolean {
         try {
-            val raw = GameStore.get(this, "nine_mens_state") ?: return false
+            if (raw == null) return false
             val p = raw.split("|", limit = 10)
             if (p.size < 10) return false
             val b = p[0].split(",").map { it.toIntOrNull() ?: return false }
@@ -159,6 +164,7 @@ class NineMensMorrisActivity : AppCompatActivity() {
     private fun reset() {
         aiGen++
         hintGen++
+        undo.clear()
         pendingAiRemove = -1
         board = IntArray(24); hand = intArrayOf(9, 9)
         turn = if (cfg.secondFirst) 2 else 1
@@ -339,16 +345,33 @@ class NineMensMorrisActivity : AppCompatActivity() {
             return
         }
         if (hand[hs - 1] > 0) {
-            if (board[i] == 0) place(hs, i)
+            if (board[i] == 0) {
+                undo.record(exportSnapshot())
+                place(hs, i)
+            }
             return
         }
         if (selected >= 0 && board[selected] == hs && canMoveFrom(selected).contains(i)) {
-            move(hs, selected, i); return
+            undo.record(exportSnapshot())
+            move(hs, selected, i)
+            return
         }
         hintGen++
         clearHint()
         selected = if (board[i] == hs) i else -1
         update()
+    }
+
+    private fun onUndo() {
+        if (selected >= 0 && !pendingRemove) {
+            selected = -1; clearHint()
+            update()
+            return
+        }
+        val snap = undo.pop()
+        if (snap == null) { toastUndoEmpty(); return }
+        aiGen++; hintGen++
+        if (!restoreState(snap)) toastUndoEmpty()
     }
 
     private fun update() {

@@ -40,6 +40,7 @@ class JungleActivity : AppCompatActivity() {
     private lateinit var tvStatus: TextView
     private lateinit var dialogs: DialogManager
     private var cfg = OtherPlayConfig()
+    private val undo = SnapshotUndo()
     private val boardKey = "jungle"
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -61,20 +62,24 @@ class JungleActivity : AppCompatActivity() {
             visibility = View.VISIBLE
             setOnClickListener { showConfig(false) }
         }
+        bindUndoButton { onUndo() }
         findViewById<TextView>(R.id.btnHint).setOnClickListener { onHint() }
         findViewById<TextView>(R.id.btnBack).setOnClickListener { if (!dialogs.back()) finish() }
         if (!restoreState()) reset()
     }
 
-    private fun persist() {
-        if (!::boardView.isInitialized || !::tvStatus.isInitialized) return
+    private fun exportSnapshot(): String {
         val flat = flatBoard().joinToString(",")
-        GameStore.put(this, "jungle_state",
-            listOf(flat, turn.toString(), if (over) "1" else "0", message.replace("|", "｜")).joinToString("|"))
+        return listOf(flat, turn.toString(), if (over) "1" else "0", message.replace("|", "｜")).joinToString("|")
     }
 
-    private fun restoreState(): Boolean {
-        val raw = GameStore.get(this, "jungle_state") ?: return false
+    private fun persist() {
+        if (!::boardView.isInitialized || !::tvStatus.isInitialized) return
+        GameStore.put(this, "jungle_state", exportSnapshot())
+    }
+
+    private fun restoreState(raw: String? = GameStore.get(this, "jungle_state")): Boolean {
+        if (raw == null) return false
         val p = raw.split("|", limit = 4)
         if (p.size < 4) return false
         val vals = p[0].split(",").map { it.toIntOrNull() ?: return false }
@@ -112,6 +117,7 @@ class JungleActivity : AppCompatActivity() {
     private fun reset() {
         aiGen++
         hintGen++
+        undo.clear()
         for (r in 0 until rows) for (c in 0 until cols) board[r][c] = 0
         // 官方标准开局（7×9，中心对称）：
         // 底线两角为狮虎；第二行（从本方底线数第2行）是狗/猫；第三行外侧是鼠/象，中间是豹/狼。
@@ -291,12 +297,29 @@ class JungleActivity : AppCompatActivity() {
         val idx = r * cols + c
         if (selected >= 0) {
             val mv = legalMoves(side).firstOrNull { it.first == selected && it.second == idx }
-            if (mv != null) { applyMove(mv.first, mv.second); return }
+            if (mv != null) {
+                undo.record(exportSnapshot())
+                applyMove(mv.first, mv.second)
+                return
+            }
         }
         hintGen++
         clearHint()
         selected = if (owner(p) == side) idx else -1
         update()
+    }
+
+    private fun onUndo() {
+        if (selected >= 0) {
+            selected = -1; hintGen++; clearHint()
+            Toast.makeText(this, "已取消棋子选择", Toast.LENGTH_SHORT).show()
+            update()
+            return
+        }
+        val snap = undo.pop()
+        if (snap == null) { toastUndoEmpty(); return }
+        aiGen++; hintGen++
+        if (!restoreState(snap)) toastUndoEmpty()
     }
 
     private fun update() {

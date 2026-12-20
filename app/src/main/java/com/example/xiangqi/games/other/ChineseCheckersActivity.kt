@@ -33,6 +33,7 @@ class ChineseCheckersActivity : AppCompatActivity() {
     private lateinit var tvStatus: TextView
     private lateinit var dialogs: DialogManager
     private var cfg = OtherPlayConfig()
+    private val undo = SnapshotUndo()
     private val boardKey = "chinese_checkers"
     private val firstLabels = listOf("红方先走", "蓝方先走")
 
@@ -57,22 +58,24 @@ class ChineseCheckersActivity : AppCompatActivity() {
             visibility = View.VISIBLE
             setOnClickListener { showConfig(false) }
         }
+        bindUndoButton { onUndo() }
         findViewById<TextView>(R.id.btnHint).setOnClickListener { onHint() }
         findViewById<TextView>(R.id.btnBack).setOnClickListener { if (!dialogs.back()) finish() }
         if (!restoreState()) reset()
     }
 
+    private fun exportSnapshot(): String = listOf(
+        cells.joinToString(","), turn.toString(), if (over) "1" else "0",
+        message.replace("|", "｜")
+    ).joinToString("|")
+
     private fun persist() {
         if (!::boardView.isInitialized || !::tvStatus.isInitialized) return
-        val text = listOf(
-            cells.joinToString(","), turn.toString(), if (over) "1" else "0",
-            message.replace("|", "｜")
-        ).joinToString("|")
-        GameStore.put(this, "chinese_checkers_state", text)
+        GameStore.put(this, "chinese_checkers_state", exportSnapshot())
     }
 
-    private fun restoreState(): Boolean {
-        val raw = GameStore.get(this, "chinese_checkers_state") ?: return false
+    private fun restoreState(raw: String? = GameStore.get(this, "chinese_checkers_state")): Boolean {
+        if (raw == null) return false
         val p = raw.split("|", limit = 4)
         if (p.size < 4) return false
         val c = p[0].split(",").map { it.toIntOrNull() ?: return false }
@@ -106,6 +109,7 @@ class ChineseCheckersActivity : AppCompatActivity() {
     }
 
     private fun reset() {
+        undo.clear()
         cells = ChineseCheckersRules.initialCells()
         turn = if (cfg.secondFirst) 2 else 1
         selected = -1; reachable = emptySet(); over = false; message = ""
@@ -170,12 +174,28 @@ class ChineseCheckersActivity : AppCompatActivity() {
     private fun onTap(i: Int) {
         if (over || !isHumanTurn()) return
         val side = turn
-        if (selected >= 0 && reachable.contains(i)) { doMove(selected, i); return }
+        if (selected >= 0 && reachable.contains(i)) {
+            undo.record(exportSnapshot())
+            doMove(selected, i)
+            return
+        }
         clearHint()
         if (cells[i] == side) {
             selected = i; reachable = reachableFrom(i)
         } else { selected = -1; reachable = emptySet() }
         update()
+    }
+
+    private fun onUndo() {
+        if (selected >= 0) {
+            selected = -1; reachable = emptySet(); clearHint()
+            Toast.makeText(this, "已取消棋子选择", Toast.LENGTH_SHORT).show()
+            update()
+            return
+        }
+        val snap = undo.pop()
+        if (snap == null) { toastUndoEmpty(); return }
+        if (!restoreState(snap)) toastUndoEmpty()
     }
 
     private fun update() {

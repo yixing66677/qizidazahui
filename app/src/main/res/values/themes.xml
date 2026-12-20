@@ -23,4 +23,20 @@
         <item name="android:focusable">true</item>
         <item name="android:fontFamily">serif</item>
     </style>
+
+    <!-- 其他棋种 / 牌类底部按钮：手机横竖屏都能一行排下 6 个按钮，避免文字竖排或挤压棋盘 -->
+    <style name="CompactActionButton" parent="ActionButton">
+        <item name="android:layout_margin">2dp</item>
+        <item name="android:textSize">14sp</item>
+        <item name="android:paddingTop">7dp</item>
+        <item name="android:paddingBottom">7dp</item>
+        <item name="android:paddingLeft">2dp</item>
+        <item name="android:paddingRight">2dp</item>
+        <item name="android:minWidth">0dp</item>
+        <item name="android:minHeight">34dp</item>
+        <item name="android:maxLines">1</item>
+        <item name="android:ellipsize">end</item>
+        <item name="android:includeFontPadding">false</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+    </style>
 </resources>

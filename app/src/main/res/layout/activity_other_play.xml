@@ -15,10 +15,10 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:gravity="center"
-            android:paddingTop="10dp"
-            android:paddingBottom="4dp"
+            android:paddingTop="6dp"
+            android:paddingBottom="2dp"
             android:textColor="#FFEFE3C2"
-            android:textSize="17sp"
+            android:textSize="16sp"
             android:textStyle="bold" />
 
         <FrameLayout
@@ -31,23 +31,26 @@
             android:id="@+id/tvStatus"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:ellipsize="end"
             android:gravity="center"
-            android:paddingTop="4dp"
-            android:paddingBottom="4dp"
+            android:maxLines="2"
+            android:paddingTop="2dp"
+            android:paddingBottom="2dp"
             android:textColor="#FFEFE3C2"
-            android:textSize="14sp" />
+            android:textSize="13sp" />
 
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="horizontal"
-            android:padding="8dp">
+            android:padding="4dp">
 
-            <TextView android:id="@+id/btnNewGame" style="@style/ActionButton" android:text="@string/btn_new_game" />
-            <TextView android:id="@+id/btnSettings" style="@style/ActionButton" android:text="设置" android:visibility="gone" />
-            <TextView android:id="@+id/btnExtra" style="@style/ActionButton" android:text="掷骰" android:visibility="gone" />
-            <TextView android:id="@+id/btnHint" style="@style/ActionButton" android:text="提示" />
-            <TextView android:id="@+id/btnBack" style="@style/ActionButton" android:text="@string/btn_back" />
+            <TextView android:id="@+id/btnNewGame" style="@style/CompactActionButton" android:text="@string/btn_new_game" />
+            <TextView android:id="@+id/btnSettings" style="@style/CompactActionButton" android:text="设置" android:visibility="gone" />
+            <TextView android:id="@+id/btnExtra" style="@style/CompactActionButton" android:text="掷骰" android:visibility="gone" />
+            <TextView android:id="@+id/btnUndo" style="@style/CompactActionButton" android:text="撤回" />
+            <TextView android:id="@+id/btnHint" style="@style/CompactActionButton" android:text="提示" />
+            <TextView android:id="@+id/btnBack" style="@style/CompactActionButton" android:text="@string/btn_back" />
         </LinearLayout>
     </LinearLayout>
 

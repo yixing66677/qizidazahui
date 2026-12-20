@@ -29,6 +29,7 @@ class TicTacToeActivity : AppCompatActivity() {
     private lateinit var tvStatus: TextView
     private lateinit var dialogs: DialogManager
     private var cfg = OtherPlayConfig()
+    private val undo = SnapshotUndo()
     private val boardKey = "tictactoe"
     private val firstLabels = listOf("先手（X）先走", "后手（O）先走")
 
@@ -53,19 +54,23 @@ class TicTacToeActivity : AppCompatActivity() {
             visibility = View.VISIBLE
             setOnClickListener { showConfig(false) }
         }
+        bindUndoButton { onUndo() }
         findViewById<TextView>(R.id.btnHint).setOnClickListener { onHint() }
         findViewById<TextView>(R.id.btnBack).setOnClickListener { if (!dialogs.back()) finish() }
         if (!restoreState()) reset()
     }
 
+    private fun exportSnapshot(): String =
+        board.joinToString(",") + "|" + turn + "|" + if (over) "1" else "0"
+
     private fun persist() {
         if (!::boardView.isInitialized || !::tvStatus.isInitialized) return
-        GameStore.put(this, "tictactoe_state",
-            board.joinToString(",") + "|" + turn + "|" + if (over) "1" else "0")
+        GameStore.put(this, "tictactoe_state", exportSnapshot())
     }
 
-    private fun restoreState(): Boolean {
-        val p = GameStore.get(this, "tictactoe_state")?.split("|") ?: return false
+    private fun restoreState(raw: String? = GameStore.get(this, "tictactoe_state")): Boolean {
+        if (raw == null) return false
+        val p = raw.split("|")
         if (p.size < 3) return false
         val b = p[0].split(",").map { it.toIntOrNull() ?: return false }
         if (b.size != 9 || b.any { it !in 0..2 }) return false
@@ -107,6 +112,7 @@ class TicTacToeActivity : AppCompatActivity() {
     }
 
     private fun reset() {
+        undo.clear()
         board = IntArray(9)
         turn = if (cfg.secondFirst) 2 else 1
         over = false
@@ -162,6 +168,7 @@ class TicTacToeActivity : AppCompatActivity() {
     private fun tap(i: Int) {
         if (over || !isHumanTurn() || board[i] != 0) return
         clearHint()
+        undo.record(exportSnapshot())
         val mover = turn
         board[i] = mover
         update()
@@ -169,6 +176,12 @@ class TicTacToeActivity : AppCompatActivity() {
         turn = 3 - mover
         update()
         if (!over && !cfg.pvp && turn == 2) aiMove()
+    }
+
+    private fun onUndo() {
+        val snap = undo.pop()
+        if (snap == null) { toastUndoEmpty(); return }
+        if (!restoreState(snap)) toastUndoEmpty()
     }
 
     private fun aiMove() {

@@ -13,6 +13,7 @@ import com.example.xiangqi.DialogManager
 import com.example.xiangqi.R
 import com.example.xiangqi.core.GameStore
 import com.example.xiangqi.games.popular.CardArtView
+import com.example.xiangqi.games.popular.PopularUi
 import com.example.xiangqi.i18n.Toast
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -52,6 +53,7 @@ class TexasHoldemActivity : AppCompatActivity() {
     private val boardKey = "texas_holdem"
     private var aiGen = 0
     private var hintGen = 0
+    private val undo = SnapshotUndo()
     private val rng = Random(System.nanoTime())
     private lateinit var dialogs: DialogManager
     private lateinit var tvOpp: TextView
@@ -79,6 +81,7 @@ class TexasHoldemActivity : AppCompatActivity() {
         actionBar = findViewById(R.id.actionBar)
         findViewById<TextView>(R.id.tvTableInfo).visibility = View.GONE
         val host = findViewById<FrameLayout>(R.id.centralHost)
+        val land = PopularUi.isLandscape(this)
         val center = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -87,18 +90,19 @@ class TexasHoldemActivity : AppCompatActivity() {
             )
         }
         val aiLabel = TextView(this).apply {
-            text = "电脑手牌"; textSize = 12f; setTextColor(Color.parseColor("#FFFFE082"))
+            text = "电脑手牌"; textSize = if (land) 11f else 12f; setTextColor(Color.parseColor("#FFFFE082"))
             gravity = Gravity.CENTER
         }
         aiRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER
         }
         tvPot = TextView(this).apply {
-            textSize = 15f; setTextColor(Color.parseColor("#FFFFF3E0")); gravity = Gravity.CENTER
-            setPadding(0, CardTableUi.dp(this@TexasHoldemActivity, 4), 0, CardTableUi.dp(this@TexasHoldemActivity, 4))
+            textSize = if (land) 13f else 15f; setTextColor(Color.parseColor("#FFFFF3E0")); gravity = Gravity.CENTER
+            setPadding(0, CardTableUi.dp(this@TexasHoldemActivity, if (land) 1 else 4), 0,
+                CardTableUi.dp(this@TexasHoldemActivity, if (land) 1 else 4))
         }
         val commLabel = TextView(this).apply {
-            text = "公共牌"; textSize = 12f; setTextColor(Color.parseColor("#FFFFE082"))
+            text = "公共牌"; textSize = if (land) 11f else 12f; setTextColor(Color.parseColor("#FFFFE082"))
             gravity = Gravity.CENTER
         }
         communityRow = LinearLayout(this).apply {
@@ -109,6 +113,7 @@ class TexasHoldemActivity : AppCompatActivity() {
         host.addView(center)
         findViewById<TextView>(R.id.btnNewGame).setOnClickListener { resetMatch() }
         findViewById<TextView>(R.id.btnSettings).setOnClickListener { showSettings() }
+        bindUndoButton { onUndo() }
         findViewById<TextView>(R.id.btnHint).setOnClickListener { onHint() }
         findViewById<TextView>(R.id.btnBack).setOnClickListener { if (!dialogs.back()) finish() }
         if (!restoreState()) resetMatch()
@@ -137,6 +142,7 @@ class TexasHoldemActivity : AppCompatActivity() {
 
     private fun startNewHand() {
         aiGen++; hintGen++
+        undo.clear()
         if (stacks[0] <= 0 || stacks[1] <= 0) stacks = intArrayOf(1000, 1000)
         matchOver = false
         hole[0].clear(); hole[1].clear(); community.clear()
@@ -232,6 +238,7 @@ class TexasHoldemActivity : AppCompatActivity() {
 
     private fun humanFold() {
         if (handOver || toAct != 0) return
+        undo.record(exportSnapshot())
         aiGen++
         handOver = true; revealAi = false
         actionLog = "你选择弃牌"
@@ -243,6 +250,7 @@ class TexasHoldemActivity : AppCompatActivity() {
 
     private fun humanCall() {
         if (handOver || toAct != 0) return
+        undo.record(exportSnapshot())
         aiGen++
         val toCall = (currentBet - hBet).coerceAtLeast(0)
         val paid = pay(0, toCall)
@@ -256,9 +264,10 @@ class TexasHoldemActivity : AppCompatActivity() {
     private fun humanRaise() {
         if (handOver || toAct != 0) return
         if (!canRaiseFor(0)) { Toast.makeText(this, "当前不能加注（筹码不足或已达加注上限）", Toast.LENGTH_SHORT).show(); return }
-        aiGen++
         val target = minOf(currentBet + RAISE_INC, maxTarget())
         if (target <= currentBet) { humanCall(); return }
+        undo.record(exportSnapshot())
+        aiGen++
         val oldBet = hBet
         pay(0, target - hBet)
         if (hBet > currentBet) currentBet = hBet
@@ -274,6 +283,7 @@ class TexasHoldemActivity : AppCompatActivity() {
         if (handOver || toAct != 0) return
         if (stacks[0] <= 0) { Toast.makeText(this, "你已没有筹码", Toast.LENGTH_SHORT).show(); return }
         if (raiseCount >= 6 && maxTarget() <= currentBet) { humanCall(); return }
+        undo.record(exportSnapshot())
         aiGen++
         val target = maxTarget()
         val oldBet = hBet
@@ -351,6 +361,13 @@ class TexasHoldemActivity : AppCompatActivity() {
         }
     }
 
+    private fun onUndo() {
+        val snap = undo.pop()
+        if (snap == null) { toastUndoEmpty(); return }
+        aiGen++
+        if (!restoreState(snap)) toastUndoEmpty()
+    }
+
     private fun onHint() {
         if (handOver) { Toast.makeText(this, "本手已结束，点下方按钮继续", Toast.LENGTH_SHORT).show(); return }
         if (toAct != 0) { Toast.makeText(this, "电脑正在思考，请稍候", Toast.LENGTH_SHORT).show(); return }
@@ -391,30 +408,33 @@ class TexasHoldemActivity : AppCompatActivity() {
 
     private fun renderCards() {
         handRow.removeAllViews()
+        val land = PopularUi.isLandscape(this)
+        val myW = if (land) 42 else 50; val myH = if (land) 58 else 70
+        val smallW = if (land) 36 else 46; val smallH = if (land) 50 else 64
         val label = TextView(this).apply {
-            text = "你的手牌  "; textSize = 13f; setTextColor(Color.parseColor("#FFFFE082")); gravity = Gravity.CENTER_VERTICAL
+            text = "你的手牌  "; textSize = if (land) 12f else 13f; setTextColor(Color.parseColor("#FFFFE082")); gravity = Gravity.CENTER_VERTICAL
         }
         handRow.addView(label)
         for (c in hole[0]) {
             val v = CardArtView(this)
-            bindCardView(v, c, false, 50, 70)
+            bindCardView(v, c, false, myW, myH)
             handRow.addView(v)
         }
         aiRow.removeAllViews()
         for (c in hole[1]) {
             val v = CardArtView(this)
-            bindCardView(v, c, !revealAi, 46, 64)
+            bindCardView(v, c, !revealAi, smallW, smallH)
             aiRow.addView(v)
         }
         communityRow.removeAllViews()
         for (i in 0 until 5) {
             if (i < community.size) {
                 val v = CardArtView(this)
-                bindCardView(v, community[i], false, 46, 64)
+                bindCardView(v, community[i], false, smallW, smallH)
                 communityRow.addView(v)
             } else {
                 val slot = View(this)
-                slot.layoutParams = LinearLayout.LayoutParams(CardTableUi.dp(this, 46), CardTableUi.dp(this, 64)).apply {
+                slot.layoutParams = LinearLayout.LayoutParams(CardTableUi.dp(this, smallW), CardTableUi.dp(this, smallH)).apply {
                     val m = CardTableUi.dp(this@TexasHoldemActivity, 2)
                     setMargins(m, 0, m, 0)
                 }
@@ -469,19 +489,22 @@ class TexasHoldemActivity : AppCompatActivity() {
         renderCards(); updateUiOnly(); renderActions(); persist()
     }
 
-    private fun persist() {
-        if (!::tvStatus.isInitialized) return
+    private fun exportSnapshot(): String {
         fun cardsStr(list: List<PokerCard>) = list.joinToString(",") { it.id.toString() }
         val msg = resultText.replace("|", " ").replace("\n", " ")
         val log = actionLog.replace("|", " ").replace("\n", " ")
-        val text = listOf(
+        return listOf(
             "${stacks[0]},${stacks[1]}", cardsStr(hole[0]), cardsStr(hole[1]), cardsStr(community),
             cardsStr(deck), pot.toString(), hBet.toString(), aBet.toString(), currentBet.toString(),
             street.toString(), toAct.toString(), if (humanActed) "1" else "0", if (aiActed) "1" else "0",
             raiseCount.toString(), if (handOver) "1" else "0", if (matchOver) "1" else "0",
             if (revealAi) "1" else "0", msg, log
         ).joinToString("|")
-        GameStore.put(this, "texas_holdem_state", text)
+    }
+
+    private fun persist() {
+        if (!::tvStatus.isInitialized) return
+        GameStore.put(this, "texas_holdem_state", exportSnapshot())
     }
 
     private fun parseCards(s: String): List<PokerCard>? {
@@ -491,8 +514,8 @@ class TexasHoldemActivity : AppCompatActivity() {
         return ids.map { PokerCard.fromId(it) }
     }
 
-    private fun restoreState(): Boolean {
-        val raw = GameStore.get(this, "texas_holdem_state") ?: return false
+    private fun restoreState(raw: String? = GameStore.get(this, "texas_holdem_state")): Boolean {
+        if (raw == null) return false
         val p = raw.split("|", limit = 19)
         if (p.size < 18) return false
         val st = p[0].split(",").map { it.toIntOrNull() ?: return false }

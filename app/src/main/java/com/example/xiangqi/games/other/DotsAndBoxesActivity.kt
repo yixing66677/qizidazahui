@@ -38,6 +38,7 @@ class DotsAndBoxesActivity : AppCompatActivity() {
     private lateinit var tvStatus: TextView
     private lateinit var dialogs: DialogManager
     private var cfg = OtherPlayConfig()
+    private val undo = SnapshotUndo()
     private val boardKey = "dots_boxes"
     private val firstLabels = listOf("红方（你）先走", "蓝方（电脑）先走")
 
@@ -62,20 +63,24 @@ class DotsAndBoxesActivity : AppCompatActivity() {
             visibility = View.VISIBLE
             setOnClickListener { showConfig(false) }
         }
+        bindUndoButton { onUndo() }
         findViewById<TextView>(R.id.btnHint).setOnClickListener { onHint() }
         findViewById<TextView>(R.id.btnBack).setOnClickListener { if (!dialogs.back()) finish() }
         if (!restoreState()) reset()
     }
 
+    private fun exportSnapshot(): String =
+        edges.joinToString("") { if (it) "1" else "0" } + "|" + owners.joinToString(",") + "|" +
+            turn + "|" + (if (over) 1 else 0) + "|" + winner
+
     private fun persist() {
         if (!::view.isInitialized) return
-        val text = edges.joinToString("") { if (it) "1" else "0" } + "|" + owners.joinToString(",") + "|" +
-            turn + "|" + (if (over) 1 else 0) + "|" + winner
-        GameStore.put(this, "dots_boxes_state", text)
+        GameStore.put(this, "dots_boxes_state", exportSnapshot())
     }
 
-    private fun restoreState(): Boolean {
-        val p = GameStore.get(this, "dots_boxes_state")?.split("|", limit = 5) ?: return false
+    private fun restoreState(raw: String? = GameStore.get(this, "dots_boxes_state")): Boolean {
+        if (raw == null) return false
+        val p = raw.split("|", limit = 5)
         if (p.size < 5) return false
         val es = p[0]; val os = p[1].split(",").map { it.toIntOrNull() ?: return false }
         if (es.length != DotsBoxesRules.EDGES || os.size != DotsBoxesRules.BOXES || os.any { it !in 0..2 }) return false
@@ -109,6 +114,7 @@ class DotsAndBoxesActivity : AppCompatActivity() {
 
     private fun reset() {
         aiGen++; hintGen++
+        undo.clear()
         edges = BooleanArray(DotsBoxesRules.EDGES)
         owners = IntArray(DotsBoxesRules.BOXES)
         turn = if (cfg.secondFirst) 2 else 1
@@ -144,10 +150,18 @@ class DotsAndBoxesActivity : AppCompatActivity() {
         }
         val side = turn
         hintGen++
+        undo.record(exportSnapshot())
         commitEdge(edge, side)
         val gained = owners.count { it == side } // 仅用于状态；具体得分在 update 里显示
         update()
         if (!over && !cfg.pvp && turn == 2) aiTurn()
+    }
+
+    private fun onUndo() {
+        val snap = undo.pop()
+        if (snap == null) { toastUndoEmpty(); return }
+        aiGen++; hintGen++
+        if (!restoreState(snap)) toastUndoEmpty()
     }
 
     private fun aiBudget(): Long = when (cfg.aiLevel) { 0 -> 120L; 2 -> 850L; else -> 400L }

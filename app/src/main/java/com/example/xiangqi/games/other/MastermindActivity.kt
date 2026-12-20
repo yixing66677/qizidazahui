@@ -46,6 +46,7 @@ class MastermindActivity : AppCompatActivity() {
     private var won = false
     private var busy = false
     private var gen = 0
+    private val undo = SnapshotUndo()
     private lateinit var view: MastermindView
     private lateinit var palette: PaletteView
     private lateinit var tvStatus: TextView
@@ -79,6 +80,7 @@ class MastermindActivity : AppCompatActivity() {
             visibility = View.VISIBLE
             setOnClickListener { showConfig() }
         }
+        bindUndoButton { onUndo() }
         findViewById<TextView>(R.id.btnHint).setOnClickListener { onHint() }
         findViewById<TextView>(R.id.btnBack).setOnClickListener { if (!dialogs.back()) finish() }
         if (!restoreState()) reset()
@@ -106,6 +108,7 @@ class MastermindActivity : AppCompatActivity() {
     private fun reset() {
         gen++
         busy = false
+        undo.clear()
         val total = totalCodes()
         secretCode = Random.nextInt(total)
         history = ArrayList()
@@ -115,16 +118,20 @@ class MastermindActivity : AppCompatActivity() {
         update()
     }
 
-    private fun persist() {
-        if (!::view.isInitialized) return
+    private fun exportSnapshot(): String {
         val hist = history.joinToString(";") { "${it.first}:${it.second}" }
         val g = guess.joinToString(",")
-        GameStore.put(this, "mastermind_state",
-            listOf(colors, slots, secretCode, if (over) 1 else 0, if (won) 1 else 0, hist, g).joinToString("|"))
+        return listOf(colors, slots, secretCode, if (over) 1 else 0, if (won) 1 else 0, hist, g).joinToString("|")
     }
 
-    private fun restoreState(): Boolean {
-        val p = GameStore.get(this, "mastermind_state")?.split("|", limit = 7) ?: return false
+    private fun persist() {
+        if (!::view.isInitialized) return
+        GameStore.put(this, "mastermind_state", exportSnapshot())
+    }
+
+    private fun restoreState(raw: String? = GameStore.get(this, "mastermind_state")): Boolean {
+        if (raw == null) return false
+        val p = raw.split("|", limit = 7)
         if (p.size < 7) return false
         val c = p[0].toIntOrNull() ?: return false
         val s = p[1].toIntOrNull() ?: return false
@@ -155,6 +162,8 @@ class MastermindActivity : AppCompatActivity() {
         if (won && !lastWon) return false
         if (over && !won && h.size < maxGuesses) return false
         if (lastWon) { over = true; won = true }
+        gen++
+        busy = false
         history = h; selectedColor = 0
         update()
         return true
@@ -175,6 +184,7 @@ class MastermindActivity : AppCompatActivity() {
         if (over || busy) return
         if (guess.any { it < 0 }) { Toast.makeText(this, "先把 ${slots} 格填满再提交", Toast.LENGTH_SHORT).show(); return }
         val guessCode = MastermindRules.encode(guess, colors)
+        undo.record(exportSnapshot())
         val fb = MastermindRules.feedback(MastermindRules.decode(secretCode, colors, slots), guess)
         history.add(guessCode to fb)
         val b = MastermindRules.black(fb)
@@ -217,6 +227,14 @@ class MastermindActivity : AppCompatActivity() {
             palette.invalidate()
             persist()
         }
+    }
+
+    private fun onUndo() {
+        val snap = undo.pop()
+        if (snap == null) { toastUndoEmpty(); return }
+        gen++
+        busy = false
+        if (!restoreState(snap)) toastUndoEmpty()
     }
 
     private fun update() {
