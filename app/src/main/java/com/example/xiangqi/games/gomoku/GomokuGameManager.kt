@@ -76,7 +76,9 @@ class GomokuGameManager {
 
     fun reset(newSize: Int = GOMOKU_SIZE, newRule: Int = rule) {
         rule = newRule
-        size = if (rule == GomokuRule.RULE_FREE) newSize else GOMOKU_SIZE
+        size = if (rule == GomokuRule.RULE_FREE) {
+            if (GomokuRule.isValidFreeSize(newSize)) newSize else GOMOKU_SIZE
+        } else GOMOKU_SIZE
         board = GomokuRule.emptyBoard(size)
         history.clear()
         turn = GomokuRule.BLACK
@@ -143,7 +145,7 @@ class GomokuGameManager {
             val p = s.split("|")
             if (p.size < 5) return false
             val n = p[0].toInt()
-            if (n != 15 && n != 20) return false
+            if (!GomokuRule.isValidFreeSize(n)) return false
             val rows = p[1].split("/")
             if (rows.size != n || rows.any { it.length != n }) return false
             val newBoard = rows.map { row ->

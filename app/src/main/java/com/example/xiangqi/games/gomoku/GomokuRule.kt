@@ -4,7 +4,7 @@ package com.example.xiangqi.games.gomoku
  * 五子棋规则核心（纯 Kotlin，可主机单测）。
  *
  * 交叉点棋盘，黑先，双方轮流在空点落子，横/竖/斜任意方向连续 5 子即获胜；棋盘下满无胜者判平。
- * 无吃子、无禁手（简化）。尺寸动态（15 或 20，由 board.size 决定；Figrid 仅支持 15/20）。
+ * 无吃子、无禁手（简化）。尺寸动态：自由规则支持 13～22 路；标准五子棋和连珠固定 15 路。
  *
  * 坐标：board[row][col]，0..size-1。棋子 Char：' ' 空、'X' 黑、'O' 白。
  */
@@ -27,6 +27,13 @@ object GomokuRule {
     const val RULE_FREE = 0
     const val RULE_STANDARD = 1
     const val RULE_RENJU = 2
+
+    /** Rapfi 在 13～22 路自由规则下有匹配的神经网络权重；标准/连珠只支持 15 路。 */
+    const val MIN_FREE_SIZE = 13
+    const val MAX_FREE_SIZE = 22
+    val FREE_SIZES: List<Int> = (MIN_FREE_SIZE..MAX_FREE_SIZE).toList()
+
+    fun isValidFreeSize(size: Int): Boolean = size in MIN_FREE_SIZE..MAX_FREE_SIZE
 
     private val DIRS = arrayOf(
         intArrayOf(1, 0), intArrayOf(0, 1), intArrayOf(1, 1), intArrayOf(1, -1)
@@ -234,7 +241,7 @@ object GomokuRule {
 
     /**
      * 生成 Piskvork 命令：`START <size>` + `BOARD` + 逐子 `x,y,c`(x=列,y=行,0基;c=1己方/2对方) + `DONE`。
-     * 每次带 START size 可随棋盘尺寸(15/20)重置引擎。
+     * 每次带 START size 可随棋盘尺寸(自由规则 13～22 路、标准/连珠 15 路)重置引擎。
      */
     fun toPiskvorkBoard(board: Array<CharArray>, sideToMove: Char): String {
         val n = board.size

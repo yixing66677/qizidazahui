@@ -84,6 +84,7 @@
     <string name="size_9">9路</string>
     <string name="size_13">13路</string>
     <string name="size_15">15路</string>
+    <string name="size_n">%1$d路</string>
     <string name="size_19">19路</string>
     <string name="size_20">20路</string>
 </resources>

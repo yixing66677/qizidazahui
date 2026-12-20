@@ -129,12 +129,14 @@ class GomokuActivity : AppCompatActivity() {
     private fun showNewGameDialog() {
         val ruleNames = listOf("自由五子棋", "标准五子棋", "连珠（禁手）")
         var sizeRowHolder: OptionRow? = null
+        val freeSizeLabels = GomokuRule.FREE_SIZES.map { getString(R.string.size_n, it) }
+        val freeSizeValues = GomokuRule.FREE_SIZES
         fun syncSizeRow(isFree: Boolean) {
             val sr = sizeRowHolder ?: return
             if (isFree) {
-                sr.popupLabels = listOf(getString(R.string.size_15), getString(R.string.size_20))
-                sr.popupValues = listOf(15, 20)
-                if (sr.popupValue !in sr.popupValues) sr.popupValue = 15
+                sr.popupLabels = freeSizeLabels
+                sr.popupValues = freeSizeValues
+                if (sr.popupValue !in sr.popupValues) sr.popupValue = GOMOKU_SIZE
             } else {
                 sr.popupLabels = listOf("15×15（该规则固定）")
                 sr.popupValues = listOf(15)
@@ -144,12 +146,13 @@ class GomokuActivity : AppCompatActivity() {
         val ruleRow = OptionRow("对局规则", isPopup = true, popupValue = rule,
             popupLabels = ruleNames, popupValues = listOf(0, 1, 2),
             onChanged = { r -> syncSizeRow(r.popupValue == 0) })
+        val currentFreeSize = if (GomokuRule.isValidFreeSize(game.size)) game.size else GOMOKU_SIZE
         val sizeRow = OptionRow(getString(R.string.lbl_board_size), isPopup = true,
-            popupValue = if (rule == GomokuRule.RULE_FREE) game.size.coerceIn(15, 20) else 15,
-            popupLabels = if (rule == GomokuRule.RULE_FREE) listOf(getString(R.string.size_15), getString(R.string.size_20)) else listOf("15×15（该规则固定）"),
-            popupValues = if (rule == GomokuRule.RULE_FREE) listOf(15, 20) else listOf(15))
+            popupValue = if (rule == GomokuRule.RULE_FREE) currentFreeSize else 15,
+            popupLabels = if (rule == GomokuRule.RULE_FREE) freeSizeLabels else listOf("15×15（该规则固定）"),
+            popupValues = if (rule == GomokuRule.RULE_FREE) freeSizeValues else listOf(15))
         sizeRowHolder = sizeRow
-        if (sizeRow.popupValue !in sizeRow.popupValues) sizeRow.popupValue = 15
+        if (sizeRow.popupValue !in sizeRow.popupValues) sizeRow.popupValue = GOMOKU_SIZE
         val rows = listOf(
             OptionRow(getString(R.string.label_black), listOf(getString(R.string.opt_player), getString(R.string.opt_computer)), if (game.blackIsComputer) 1 else 0),
             OptionRow(getString(R.string.label_white), listOf(getString(R.string.opt_player), getString(R.string.opt_computer)), if (game.whiteIsComputer) 1 else 0),

@@ -12,7 +12,7 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * 五子棋棋盘 View：N×N 交叉点(尺寸随 board.size 动态，15/20)，黑白实心子 + 星位 + 高亮 + 触摸。
+ * 五子棋棋盘 View：N×N 交叉点(尺寸随 board.size 动态，自由规则 13～22 路)，黑白实心子 + 星位 + 高亮 + 触摸。
  */
 class GomokuBoardView @JvmOverloads constructor(
     context: Context, attrs: AttributeSet? = null, defStyleAttr: Int = 0

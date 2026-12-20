@@ -84,6 +84,7 @@
     <string name="size_9">9×9</string>
     <string name="size_13">13×13</string>
     <string name="size_15">15×15</string>
+    <string name="size_n">%1$d×%1$d</string>
     <string name="size_19">19×19</string>
     <string name="size_20">20×20</string>
 </resources>
