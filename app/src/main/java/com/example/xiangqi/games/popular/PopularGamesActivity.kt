@@ -7,8 +7,9 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.example.xiangqi.R
+import com.example.xiangqi.core.GameCatalog
 
-/** 其他游戏集合页：斗地主、麻将、21点、2048、贪吃蛇、扫雷、俄罗斯方块。 */
+/** 其他游戏集合页：热门休闲游戏 + 非棋类的本地 AI 牌类/益智游戏。 */
 class PopularGamesActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -22,7 +23,10 @@ class PopularGamesActivity : AppCompatActivity() {
         }
         val list = findViewById<LinearLayout>(R.id.popularList)
         val dp = { v: Int -> PopularUi.dp(this, v) }
-        for (item in PopularUi.games) {
+        val items = PopularUi.games + GameCatalog.casualGames.map {
+            PopularUi.Item(it.id, it.name, "${it.engine} · ${it.note}")
+        }
+        for (item in items) {
             val tile = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 background = getDrawable(R.drawable.btn_action)
@@ -64,6 +68,13 @@ class PopularGamesActivity : AppCompatActivity() {
             "spider" -> SolitaireActivity.start(this, SolitaireMode.SPIDER)
             "klondike" -> SolitaireActivity.start(this, SolitaireMode.KLONDIKE)
             "freecell" -> SolitaireActivity.start(this, SolitaireMode.FREECELL)
+            "puzzle15" -> com.example.xiangqi.games.other.Puzzle15Activity.start(this)
+            "sudoku" -> com.example.xiangqi.games.other.SudokuActivity.start(this)
+            "guandan" -> com.example.xiangqi.games.other.GuandanActivity.start(this)
+            "texas_holdem" -> com.example.xiangqi.games.other.TexasHoldemActivity.start(this)
+            "mastermind" -> com.example.xiangqi.games.other.MastermindActivity.start(this)
+            "sokoban" -> com.example.xiangqi.games.other.SokobanActivity.start(this)
+            "uno" -> com.example.xiangqi.games.other.UnoActivity.start(this)
         }
     }
 }

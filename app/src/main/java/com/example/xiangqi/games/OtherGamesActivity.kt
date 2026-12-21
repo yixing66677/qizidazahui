@@ -9,8 +9,7 @@ import com.example.xiangqi.R
 import com.example.xiangqi.core.GameCatalog
 
 /**
- * 其他棋种列表：暂无成熟开源 AI 引擎的棋类入口。
- * 点击后统一进入占位页，后续若评估为可做纯本地玩法再单独接入。
+ * 其他棋种列表：棋盘与策略棋类入口（均接入内置本地 AI）。
  */
 class OtherGamesActivity : AppCompatActivity() {
 
@@ -67,19 +66,12 @@ class OtherGamesActivity : AppCompatActivity() {
                     "tic_tac_toe" -> com.example.xiangqi.games.other.TicTacToeActivity.start(this)
                     "banqi" -> com.example.xiangqi.games.other.BanqiActivity.start(this, false)
                     "banqi_god" -> com.example.xiangqi.games.other.BanqiActivity.start(this, true)
-                    "puzzle15" -> com.example.xiangqi.games.other.Puzzle15Activity.start(this)
-                    "sudoku" -> com.example.xiangqi.games.other.SudokuActivity.start(this)
                     "hex" -> com.example.xiangqi.games.other.HexActivity.start(this)
                     "quoridor" -> com.example.xiangqi.games.other.QuoridorActivity.start(this)
-                    "guandan" -> com.example.xiangqi.games.other.GuandanActivity.start(this)
                     "oware" -> com.example.xiangqi.games.other.OwareActivity.start(this)
-                    "texas_holdem" -> com.example.xiangqi.games.other.TexasHoldemActivity.start(this)
                     "hive" -> com.example.xiangqi.games.other.HiveActivity.start(this)
-                    "mastermind" -> com.example.xiangqi.games.other.MastermindActivity.start(this)
-                    "sokoban" -> com.example.xiangqi.games.other.SokobanActivity.start(this)
                     "dots_boxes" -> com.example.xiangqi.games.other.DotsAndBoxesActivity.start(this)
                     "havannah" -> com.example.xiangqi.games.other.HavannahActivity.start(this)
-                    "uno" -> com.example.xiangqi.games.other.UnoActivity.start(this)
                     "pentago" -> com.example.xiangqi.games.other.PentagoActivity.start(this)
                     else -> GamePlaceholderActivity.start(this, info.id)
                 }

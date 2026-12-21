@@ -24,7 +24,7 @@
         android:layout_height="wrap_content"
         android:gravity="center"
         android:paddingBottom="10dp"
-        android:text="斗地主、麻将、21点、2048、贪吃蛇、扫雷等热门游戏"
+        android:text="斗地主、麻将、扑克、解谜等休闲游戏"
         android:textColor="#FFE8D9B8"
         android:textSize="12sp" />
 

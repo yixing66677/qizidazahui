@@ -183,7 +183,7 @@ object GameCatalog {
         if (info.hasAi && !info.implemented && FairyVariants.find(info.id) != null) info.copy(implemented = true) else info
     }
 
-    /** 「其他棋种」：以本地内置 AI 为主的小众棋牌（不依赖后端引擎）。 */
+    /** 「其他棋种」：棋盘与策略棋类（本地内置 AI，不依赖后端引擎）。 */
     val otherGames: List<GameInfo> = listOf(
         GameInfo("banqi", "翻棋（暗棋）", "内置本地 AI", true, true, note = "4×8 半棋盘 · 32 子暗置 · 首翻定色 · 支持人机/双人"),
         GameInfo("banqi_god", "翻棋上帝版", "内置本地 AI", true, true, note = "翻暗子时从气泡自选棋子并移出剩余池 · 支持人机/双人"),
@@ -194,25 +194,27 @@ object GameCatalog {
         GameInfo("jieqi", "揭棋", "内置本地 AI", true, true, note = "简化版 9×10 暗子象棋，首次移动翻开"),
         GameInfo("nine_mens_morris", "九子棋", "内置本地 AI", true, true, note = "摆子、走子、成三吃子、三子飞行"),
         GameInfo("tic_tac_toe", "井字棋", "内置本地 AI", true, true, note = "3×3，电脑使用必不败搜索"),
-
-        // ===== 小众本地 AI 棋牌（全部内置 AI，不接后端）=====
-        GameInfo("puzzle15", "数字华容道（15 数码）", "内置本地 AI", true, true, note = "4×4 滑块拼图，IDA* + 加权 A* 兜底求解与提示"),
-        GameInfo("sudoku", "数独", "内置本地 AI", true, true, note = "标准 9×9，候选数显示、唯一候选/隐性单数提示与回溯提示"),
         GameInfo("hex", "六角棋 Hex", "内置本地 AI", true, true, note = "9×9 菱形棋盘，红方左右连通、蓝方上下连通，本地 MCTS AI"),
         GameInfo("quoridor", "步步为营（Quoridor 围栏棋）", "内置本地 AI", true, true, note = "9×9 棋盘、每方 10 道围栏，先到底线者胜"),
-        GameInfo("guandan", "掼蛋", "内置本地 AI", true, true, note = "两副牌 108 张组队，固定级牌 2，含连对/钢板/接风与双上单上结算"),
         GameInfo("oware", "播棋（Oware / Awale）", "内置本地 AI", true, true, note = "12 坑每坑 4 子，逆时针播种（超 11 子跳起手坑）、2/3 连吃，先满 25 子胜"),
-        GameInfo("texas_holdem", "德州扑克", "内置本地 AI", true, true, note = "单挑 1000 筹码、盲注 10/20，本地蒙特卡洛胜率决策"),
         GameInfo("hive", "昆虫棋（Hive / Mzinga）", "内置本地 AI", true, true, note = "标准 11 子：蜂后/蜘蛛/甲虫/蚱蜢/蚂蚁，围死对方蜂后胜"),
-        GameInfo("mastermind", "猜数字（Mastermind）", "内置本地 AI", true, true, note = "4 位彩钉猜谜，几 A 几 B 提示，Knuth 极小化极大提示器"),
-        GameInfo("sokoban", "推箱子（Sokoban）", "内置本地 AI", true, true, note = "10 个仓库关卡，A* 推箱搜索（死格剪枝）提供提示/帮走一步"),
         GameInfo("dots_boxes", "点格棋（Dots and Boxes）", "内置本地 AI", true, true, note = "5×5 点阵成盒计分，残局精确搜索，盒多者胜"),
         GameInfo("havannah", "六边形连线棋（Havannah）", "内置本地 AI", true, true, note = "边长 5 六角棋盘，连成环或连接两角/三边胜"),
-        GameInfo("uno", "UNO", "内置本地 AI", true, true, note = "标准 108 张四色牌，你与 3 个电脑对战，先出完手牌胜"),
         GameInfo("pentago", "Pentago（五子转盘）", "内置本地 AI", true, true, note = "6×6 四象限，每手落子后旋转一个象限，五连者胜")
     )
 
-    private val allById: Map<String, GameInfo> = (aiGames + otherGames).associateBy { it.id }
+    /** 非棋类的小众本地 AI 游戏（牌类与益智解谜），归入「其他游戏」。 */
+    val casualGames: List<GameInfo> = listOf(
+        GameInfo("puzzle15", "数字华容道（15 数码）", "内置本地 AI", true, true, note = "4×4 滑块拼图，IDA* + 加权 A* 兜底求解与提示"),
+        GameInfo("sudoku", "数独", "内置本地 AI", true, true, note = "标准 9×9，候选数显示、唯一候选/隐性单数提示与回溯提示"),
+        GameInfo("guandan", "掼蛋", "内置本地 AI", true, true, note = "两副牌 108 张组队，固定级牌 2，含连对/钢板/接风与双上单上结算"),
+        GameInfo("texas_holdem", "德州扑克", "内置本地 AI", true, true, note = "单挑 1000 筹码、盲注 10/20，本地蒙特卡洛胜率决策"),
+        GameInfo("mastermind", "猜数字（Mastermind）", "内置本地 AI", true, true, note = "4 位彩钉猜谜，几 A 几 B 提示，Knuth 极小化极大提示器"),
+        GameInfo("sokoban", "推箱子（Sokoban）", "内置本地 AI", true, true, note = "10 个仓库关卡，A* 推箱搜索（死格剪枝）提供提示/帮走一步"),
+        GameInfo("uno", "UNO", "内置本地 AI", true, true, note = "标准 108 张四色牌，你与 3 个电脑对战，先出完手牌胜")
+    )
+
+    private val allById: Map<String, GameInfo> = (aiGames + otherGames + casualGames).associateBy { it.id }
 
     fun find(id: String?): GameInfo? = id?.let { allById[it] }
 }

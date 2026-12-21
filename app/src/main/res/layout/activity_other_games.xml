@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 其他棋种：暂无成熟开源 AI 引擎的棋类入口 -->
+<!-- 其他棋种：棋盘与策略棋类入口 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/otherRoot"
     android:layout_width="match_parent"

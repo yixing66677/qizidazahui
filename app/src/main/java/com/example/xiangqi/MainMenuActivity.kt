@@ -49,7 +49,7 @@ class MainMenuActivity : AppCompatActivity() {
         // 主界面：动态生成所有"配备 AI 引擎"的棋种入口（2 列宫格）
         buildAiGameMenu()
 
-        // 其他棋种：暂无成熟开源 AI 引擎的棋类入口
+        // 其他棋种：棋盘与策略棋类入口
         findViewById<TextView>(R.id.btnOtherGames).setOnClickListener {
             startActivity(Intent(this, com.example.xiangqi.games.OtherGamesActivity::class.java))
         }
