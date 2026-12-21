@@ -205,7 +205,7 @@ object GameCatalog {
 
     /** 非棋类的小众本地 AI 游戏（牌类与益智解谜），归入「其他游戏」。 */
     val casualGames: List<GameInfo> = listOf(
-        GameInfo("puzzle15", "数字华容道（15 数码）", "内置本地 AI", true, true, note = "4×4 滑块拼图，IDA* + 加权 A* 兜底求解与提示"),
+        GameInfo("puzzle15", "数字华容道（3×3～8×8）", "内置本地 AI", true, true, note = "3×3～8×8 滑块拼图，小盘面精确求解，大盘面启发式提示与帮走"),
         GameInfo("sudoku", "数独", "内置本地 AI", true, true, note = "标准 9×9，候选数显示、唯一候选/隐性单数提示与回溯提示"),
         GameInfo("guandan", "掼蛋", "内置本地 AI", true, true, note = "两副牌 108 张组队，固定级牌 2，含连对/钢板/接风与双上单上结算"),
         GameInfo("texas_holdem", "德州扑克", "内置本地 AI", true, true, note = "单挑 1000 筹码、盲注 10/20，本地蒙特卡洛胜率决策"),

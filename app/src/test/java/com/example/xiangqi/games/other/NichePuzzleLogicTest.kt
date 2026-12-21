@@ -28,6 +28,37 @@ class NichePuzzleLogicTest {
         }
     }
 
+    @Test fun puzzle15SupportsFiveToEightBoardSizes() {
+        val rng = Random(2026)
+        for (n in 5..8) {
+            val b = Puzzle15Logic.shuffle(n, n * n * 2, rng)
+            assertEquals(n * n, b.size)
+            assertEquals((0 until n * n).toList(), b.sorted())
+            assertEquals(1, b.count { it == 0 })
+            assertTrue("${n}×${n} 打乱后必须有解", Puzzle15Logic.solvable(b, n))
+            assertTrue("${n}×${n} 打乱后不应已完成", !Puzzle15Logic.isSolved(b))
+
+            val blank = b.indexOf(0)
+            val mv = Puzzle15Ai.nextMove(b, n, 300L)
+            assertTrue("${n}×${n} 提示必须是空格旁合法一步", b.indexOf(mv) in Puzzle15Logic.neighbors(blank, n))
+
+            var cur = b.copyOf()
+            var prev = -1
+            repeat(6) { step ->
+                val tile = Puzzle15Ai.nextMove(cur, n, 300L, prev)
+                val tp = cur.indexOf(tile)
+                val zp = cur.indexOf(0)
+                assertTrue("${n}×${n} 第 ${step + 1} 步必须合法", tp in Puzzle15Logic.neighbors(zp, n))
+                if (prev >= 0) assertTrue("${n}×${n} 帮走不应立刻退回上一张牌", tile != prev)
+                cur[zp] = tile
+                cur[tp] = 0
+                prev = tile
+                assertEquals((0 until n * n).toList(), cur.sorted())
+                assertTrue(Puzzle15Logic.solvable(cur, n))
+            }
+        }
+    }
+
     @Test fun sudokuGeneratesUniqueValidPuzzle() {
         val rng = Random(7)
         for (d in 0..2) {

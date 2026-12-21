@@ -4,7 +4,7 @@ import java.util.PriorityQueue
 import kotlin.math.abs
 import kotlin.random.Random
 
-/** 数字华容道 / 15 数码：规则与求解器（IDA* + 曼哈顿距离 + 线性冲突，超时用加权 A* 兜底）。 */
+/** 数字华容道 / N 数码：通用规则（3×3～8×8）；4×4 及以下用 IDA* + 曼哈顿距离 + 线性冲突求解，超时用加权 A* 兜底。 */
 object Puzzle15Logic {
     fun solved(n: Int): IntArray = IntArray(n * n) { i -> if (i == n * n - 1) 0 else i + 1 }
 
@@ -278,9 +278,10 @@ object Puzzle15Ai {
         return null
     }
 
-    /** 求完整解（返回依次要滑入空格的牌号）：先跑 IDA*，超时再跑加权 A*；无解返回 null。 */
+    /** 求完整解（返回依次要滑入空格的牌号）：4×4 及以下先跑 IDA*，超时再跑加权 A*；更大盘面返回 null。 */
     fun solve(board: IntArray, n: Int, budgetMs: Long = 1800L): List<Int>? {
         if (Puzzle15Logic.isSolved(board)) return emptyList()
+        if (n > 4) return null // 4 bit/格的状态打包仅支持 4×4 及以下，大盘面由 nextMove 启发式兜底
         if (!Puzzle15Logic.solvable(board, n)) return null
         val total = budgetMs.coerceAtLeast(120L)
         val idaBudget = (total * 3 / 4).coerceAtLeast(60L)
@@ -289,8 +290,8 @@ object Puzzle15Ai {
         return weightedAStar(board, n, (total - idaBudget).coerceAtLeast(60L))
     }
 
-    /** 只取下一步：优先用搜索（含加权 A* 兜底）；再不行才退化为“邻居里启发值最低”的合法一步。 */
-    fun nextMove(board: IntArray, n: Int, budgetMs: Long = 650L): Int {
+    /** 只取下一步：4×4 及以下优先用搜索（含加权 A* 兜底）；更大盘面或搜索超时后，退化为邻居里启发值最低的合法一步（尽量不回退刚走的那张牌）。 */
+    fun nextMove(board: IntArray, n: Int, budgetMs: Long = 650L, avoidTile: Int = -1): Int {
         val path = solve(board, n, budgetMs)
         if (path != null && path.isNotEmpty()) return path[0]
         val blank = board.indexOf(0)
@@ -300,12 +301,24 @@ object Puzzle15Ai {
         var bestH = Int.MAX_VALUE
         for (pos in Puzzle15Logic.neighbors(blank, n)) {
             val tile = b[pos]
+            if (tile == avoidTile) continue
             b[blank] = tile
             b[pos] = 0
             val h = s.heuristic(b)
             b[pos] = tile
             b[blank] = 0
             if (h < bestH) { bestH = h; bestTile = tile }
+        }
+        if (bestTile < 0) {
+            for (pos in Puzzle15Logic.neighbors(blank, n)) {
+                val tile = b[pos]
+                b[blank] = tile
+                b[pos] = 0
+                val h = s.heuristic(b)
+                b[pos] = tile
+                b[blank] = 0
+                if (h < bestH) { bestH = h; bestTile = tile }
+            }
         }
         return bestTile
     }

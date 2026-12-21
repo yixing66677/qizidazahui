@@ -23,10 +23,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** 数字华容道 / 15 数码：3×3 或 4×4 滑块，内置 IDA* 求解器用于提示与电脑帮走。 */
+/** 数字华容道 / N 数码：支持 3×3～8×8 滑块，小盘面用 IDA* / 加权 A* 求解，大盘面用启发式提示与帮走。 */
 class Puzzle15Activity : AppCompatActivity() {
     companion object {
         fun start(c: Context) = c.startActivity(Intent(c, Puzzle15Activity::class.java))
+        private val SIZES = (3..8).toList()
+        private val SIZE_LABELS = listOf(
+            "3×3（8 数码）", "4×4（15 数码）", "5×5（24 数码）",
+            "6×6（35 数码）", "7×7（48 数码）", "8×8（63 数码）"
+        )
     }
 
     private var size = 4
@@ -39,6 +44,7 @@ class Puzzle15Activity : AppCompatActivity() {
     private var gen = 0
     private val history = ArrayList<Int>()
     private lateinit var view: Puzzle15View
+    private lateinit var tvTitle: TextView
     private lateinit var tvStatus: TextView
     private lateinit var dialogs: DialogManager
 
@@ -51,7 +57,7 @@ class Puzzle15Activity : AppCompatActivity() {
             isClickable = true
             setOnClickListener { dialogs.back() }
         }
-        findViewById<TextView>(R.id.tvTitle).text = "数字华容道 · 15 数码"
+        tvTitle = findViewById(R.id.tvTitle)
         loadSettings()
         tvStatus = findViewById(R.id.tvStatus)
         view = Puzzle15View(this)
@@ -80,7 +86,7 @@ class Puzzle15Activity : AppCompatActivity() {
 
     private fun loadSettings() {
         val p = getSharedPreferences("puzzle15_settings", MODE_PRIVATE)
-        size = if (p.getInt("size", 4) == 3) 3 else 4
+        size = p.getInt("size", 4).let { if (it in SIZES) it else 4 }
         difficulty = p.getInt("difficulty", 1).coerceIn(0, 2)
     }
 
@@ -98,19 +104,37 @@ class Puzzle15Activity : AppCompatActivity() {
     }
 
     private fun shuffleSteps(): Int = when (difficulty) {
-        0 -> if (size == 3) 10 else 14
-        2 -> if (size == 3) 26 else 46
-        else -> if (size == 3) 18 else 26
+        0 -> when (size) {
+            3 -> 10
+            4 -> 14
+            else -> size * size
+        }
+        2 -> when (size) {
+            3 -> 26
+            4 -> 46
+            else -> size * size * 4
+        }
+        else -> when (size) {
+            3 -> 18
+            4 -> 26
+            else -> size * size * 2
+        }
     }
 
     private fun showConfig() {
         if (busy || dialogs.isOpen) return
         val rows = listOf(
-            OptionRow("棋盘大小", listOf("3×3（8 数码）", "4×4（15 数码）"), if (size == 3) 0 else 1),
+            OptionRow(
+                label = "棋盘大小",
+                isPopup = true,
+                popupValue = size,
+                popupLabels = SIZE_LABELS,
+                popupValues = SIZES
+            ),
             OptionRow("打乱难度", listOf("轻松", "标准", "困难"), difficulty)
         )
         dialogs.showOptionPanel("数字华容道 · 新局设置", rows) { sel ->
-            size = if (sel[0].index == 0) 3 else 4
+            size = sel[0].popupValue.takeIf { it in SIZES } ?: 4
             difficulty = sel[1].index.coerceIn(0, 2)
             saveSettings()
             reset()
@@ -139,7 +163,7 @@ class Puzzle15Activity : AppCompatActivity() {
         val p = GameStore.get(this, "puzzle15_state")?.split("|", limit = 6) ?: return false
         if (p.size < 5) return false
         val s = p[0].toIntOrNull() ?: return false
-        if (s != 3 && s != 4) return false
+        if (s !in SIZES) return false
         val d = p[1].toIntOrNull() ?: return false
         val st = p[2].toIntOrNull() ?: return false
         val b = p[4].split(",").map { it.toIntOrNull() ?: return false }
@@ -173,6 +197,7 @@ class Puzzle15Activity : AppCompatActivity() {
     }
 
     private fun update() {
+        tvTitle.text = "数字华容道 · ${size * size - 1} 数码"
         view.setBoard(board, size, hintTile)
         tvStatus.text = when {
             over -> "完成！共 $steps 步" + (bestSteps().let { if (it > 0) " · 最佳 $it 步" else "" }) + " · 点「新局」再来一局"
@@ -228,9 +253,10 @@ class Puzzle15Activity : AppCompatActivity() {
         val myGen = ++gen
         val snap = board.copyOf()
         val n = size
+        val avoid = history.lastOrNull() ?: -1
         update()
         lifecycleScope.launch {
-            val tile = withContext(Dispatchers.Default) { Puzzle15Ai.nextMove(snap, n, 900L) }
+            val tile = withContext(Dispatchers.Default) { Puzzle15Ai.nextMove(snap, n, 900L, avoid) }
             if (myGen != gen) return@launch
             busy = false
             hintTile = tile
@@ -246,9 +272,10 @@ class Puzzle15Activity : AppCompatActivity() {
         val myGen = ++gen
         val snap = board.copyOf()
         val n = size
+        val avoid = history.lastOrNull() ?: -1
         update()
         lifecycleScope.launch {
-            val tile = withContext(Dispatchers.Default) { Puzzle15Ai.nextMove(snap, n, 900L) }
+            val tile = withContext(Dispatchers.Default) { Puzzle15Ai.nextMove(snap, n, 900L, avoid) }
             if (myGen != gen) return@launch
             busy = false
             if (tile >= 0) {
@@ -308,7 +335,11 @@ class Puzzle15Activity : AppCompatActivity() {
                     canvas.drawRoundRect(rect, cell * 0.1f, cell * 0.1f, hintPaint)
                 }
                 textPaint.color = Color.parseColor("#3E2723")
-                textPaint.textSize = cell * (if (v >= 10) 0.42f else 0.48f)
+                textPaint.textSize = cell * when {
+                    v >= 100 -> 0.32f
+                    v >= 10 -> 0.42f
+                    else -> 0.48f
+                }
                 val ty = rect.centerY() - (textPaint.descent() + textPaint.ascent()) / 2f
                 canvas.drawText(v.toString(), rect.centerX(), ty, textPaint)
             }
