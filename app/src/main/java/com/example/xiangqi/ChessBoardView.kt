@@ -11,6 +11,7 @@ import android.graphics.Typeface
 import android.util.AttributeSet
 import android.view.MotionEvent
 import android.view.View
+import com.example.xiangqi.i18n.I18n
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -267,8 +268,13 @@ class ChessBoardView @JvmOverloads constructor(
     private fun drawRiverText(canvas: Canvas) {
         riverPaint.textSize = cell * 0.7f
         val midY = (py(4) + py(5)) / 2f
-        canvas.drawText("楚  河", (px(1) + px(3)) / 2f, midY + riverPaint.textSize / 3f, riverPaint)
-        canvas.drawText("漢  界", (px(5) + px(7)) / 2f, midY + riverPaint.textSize / 3f, riverPaint)
+        val riverLeft = I18n.tr(context, "楚  河")
+        val riverRight = I18n.tr(context, "漢  界")
+        riverPaint.textSize = cell * 0.7f
+        val rw = riverPaint.measureText(riverLeft)
+        if (rw > cell * 1.9f) riverPaint.textSize *= cell * 1.9f / rw
+        canvas.drawText(riverLeft, (px(1) + px(3)) / 2f, midY + riverPaint.textSize / 3f, riverPaint)
+        canvas.drawText(riverRight, (px(5) + px(7)) / 2f, midY + riverPaint.textSize / 3f, riverPaint)
     }
 
     /** 上一步起止点高亮。 */

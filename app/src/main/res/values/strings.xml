@@ -87,4 +87,7 @@
     <string name="size_n">%1$d路</string>
     <string name="size_19">19路</string>
     <string name="size_20">20路</string>
+
+    <!-- 软件公告 -->
+    <string name="notice_text">【近期更新】\n• 军棋新增明棋、暗棋（布阵暗置 + 系统裁判）、翻棋（翻翻棋）三种玩法。\n• 自由五子棋支持 13～22 路。\n• 为其他棋种补齐「撤回」按钮，并完善手机横竖屏布局。\n• 完成全应用英文翻译：新增玩法、按钮、提示、规则说明与公告均支持英文。\n\n【开源 AI 引擎致谢】\n本 App 能够实现多棋种 AI 对战，离不开以下开源 AI 引擎开发者的无私贡献，在此向各位引擎作者致以诚挚的感谢！\n- 五子棋 / 连珠：Rapfi\n- 围棋：KataGo\n- 黑白棋（奥赛罗）：Edax\n- 国际象棋：Stockfish\n- 中国象棋：Pikafish\n- 将棋：YaneuraOu\n- 变体象棋 / 东亚象棋：Fairy-Stockfish\n- 国际跳棋家族：Scan 3.1\n- 四子棋：Connect4 Solver\n- 六子棋：Cloudict\n\n西洋跳棋与双陆棋目前使用内置 AI，后续将评估接入 Cake、GNU Backgammon 等开源引擎。\n\n本程序仅对上述开源引擎进行编译与集成，引擎版权归原作者所有，遵循对应开源许可协议。\n\n作者 QQ：3313266044</string>
 </resources>

@@ -401,10 +401,11 @@ class MainMenuActivity : AppCompatActivity() {
     private fun showNotice() {
         val scroll = android.widget.ScrollView(this)
         val tv = TextView(this).apply {
-            text = NOTICE_TEXT
+            text = getString(R.string.notice_text)
             setTextColor(android.graphics.Color.parseColor("#222222"))
             setPadding(48, 24, 48, 24)
             setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 15f)
+            setLineSpacing(0f, 1.15f)
         }
         scroll.addView(tv)
         AlertDialog.Builder(this)
@@ -425,20 +426,5 @@ class MainMenuActivity : AppCompatActivity() {
             if (toEn) "Switched to English" else "已切换为中文",
             Toast.LENGTH_SHORT
         ).show()
-    }
-
-    companion object {
-        private const val NOTICE_TEXT =
-            "本App能够实现多棋种AI对战，离不开以下开源AI引擎开发者的无私贡献，在此向各位引擎作者致以诚挚的感谢！\n\n" +
-            "- 五子棋：Rapfi\n" +
-            "- 围棋：KataGo\n" +
-            "- 黑白棋（奥赛罗）：Edax\n" +
-            "- 国际象棋：Stockfish\n" +
-            "- 中国象棋：Pikafish\n" +
-            "- 将棋：YaneuraOu\n\n" +
-            "后续将继续接入：Fairy-Stockfish（国际象棋/东亚象棋变体）、Scan（国际跳棋家族）、" +
-            "Cake（西洋跳棋）、GNU Backgammon（双陆棋）、Connect4 Solver（四子棋）、Cloudict（六子棋）等开源引擎。\n\n" +
-            "本程序仅对上述开源引擎进行编译与集成，引擎版权归原作者所有，遵循对应开源许可协议。\n\n" +
-            "作者QQ：3313266044"
     }
 }

@@ -17,6 +17,7 @@ import com.example.xiangqi.DialogManager
 import com.example.xiangqi.OptionRow
 import com.example.xiangqi.R
 import com.example.xiangqi.core.GameStore
+import com.example.xiangqi.i18n.I18n
 import com.example.xiangqi.i18n.Toast
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -51,6 +52,10 @@ class JunqiActivity : AppCompatActivity() {
 
     private val names = arrayOf(
         "", "工兵", "排长", "连长", "营长", "团长", "旅长", "师长", "军长", "司令", "炸弹", "地雷", "军旗"
+    )
+    /** 英文模式下棋盘格内使用的紧凑棋子缩写。 */
+    private val namesEn = arrayOf(
+        "", "ENG", "PLT", "CO", "BN", "RGT", "BDE", "DIV", "ARMY", "CDR", "BOMB", "MINE", "FLAG"
     )
 
     private var mode = Mode.REVEALED
@@ -1027,7 +1032,13 @@ class JunqiActivity : AppCompatActivity() {
                 if (note.isNotEmpty()) {
                     val brief = briefTurn()
                     // 状态栏只有两行：碰子详情优先完整展示，短回合提示仅在放得下时追加
-                    if (note.length + brief.length + 3 <= 50) "$note · $brief" else note
+                    if (I18n.isEnglish(this)) {
+                        val n = I18n.tr(this, note)
+                        val b = I18n.tr(this, brief)
+                        if (n.length + b.length + 3 <= 50) "$n · $b" else n
+                    } else {
+                        if (note.length + brief.length + 3 <= 50) "$note · $brief" else note
+                    }
                 } else prompt
             }
         }
@@ -1151,11 +1162,19 @@ class JunqiActivity : AppCompatActivity() {
                     canvas.drawRoundRect(RectF(x - hw * 1.18f, y - hh * 1.22f, x + hw * 1.18f, y + hh * 1.22f), 12f, 12f, hintPaint)
                 }
                 if (showFace) {
+                    val eng = I18n.isEnglish(this@JunqiActivity)
+                    val label = if (eng) namesEn[JunqiRules.abs(code)] else names[JunqiRules.abs(code)]
                     textPaint.textSize = minOf(dx * 0.26f, dy * 0.48f)
-                    canvas.drawText(names[JunqiRules.abs(code)], x, y + textPaint.textSize * 0.35f, textPaint)
+                    if (eng) {
+                        val maxW = hw * 1.82f
+                        val tw = textPaint.measureText(label)
+                        if (tw > maxW) textPaint.textSize *= maxW / tw
+                    }
+                    canvas.drawText(label, x, y + textPaint.textSize * 0.35f, textPaint)
                 } else {
                     hiddenTextPaint.textSize = minOf(dx * 0.30f, dy * 0.52f)
-                    canvas.drawText("军", x, y + hiddenTextPaint.textSize * 0.35f, hiddenTextPaint)
+                    val hiddenLabel = if (I18n.isEnglish(this@JunqiActivity)) "?" else "军"
+                    canvas.drawText(hiddenLabel, x, y + hiddenTextPaint.textSize * 0.35f, hiddenTextPaint)
                 }
             }
             // 提示空目标时也画出标记

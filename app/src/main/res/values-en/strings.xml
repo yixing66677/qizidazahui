@@ -87,4 +87,7 @@
     <string name="size_n">%1$d×%1$d</string>
     <string name="size_19">19×19</string>
     <string name="size_20">20×20</string>
+
+    <!-- 软件公告 -->
+    <string name="notice_text">[Latest Updates]\n• Junqi now has three standard modes: Open, Hidden (hidden setup + system referee), and Flip (Flipping Junqi).\n• Free Gomoku now supports board sizes from 13×13 to 22×22.\n• Added an Undo button to the remaining games and improved phone layouts.\n• Completed the English localization across the app: new modes, buttons, hints, rule descriptions, and this notice are all available in English.\n\n[Open-Source AI Engine Credits]\nThis app\'s multi-game AI battles would not be possible without the selfless contributions of the following open-source engine developers. Our sincere thanks to every engine author!\n- Gomoku / Renju: Rapfi\n- Go: KataGo\n- Reversi (Othello): Edax\n- Chess: Stockfish\n- Chinese Chess (Xiangqi): Pikafish\n- Shogi: YaneuraOu\n- Chess and East Asian chess variants: Fairy-Stockfish\n- International draughts family: Scan 3.1\n- Connect Four: Connect4 Solver\n- Connect6: Cloudict\n\nEnglish draughts and Backgammon currently use built-in AI; we may evaluate integrating Cake and GNU Backgammon in the future.\n\nThis app only compiles and integrates the open-source engines listed above. Engine copyrights belong to their original authors and remain under their respective open-source licenses.\n\nAuthor QQ: 3313266044</string>
 </resources>
