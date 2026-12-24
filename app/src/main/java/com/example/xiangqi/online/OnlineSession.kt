@@ -156,20 +156,25 @@ object OnlineAiPolicy {
  * 联机版本策略：
  * - 只有双方都是正式版（debuggable=false）时，才要求 versionName 完全一致；
  * - 任意一方是测试版（debuggable=true）时，不限制版本号；
- * - 旧版客户端没有 ver/dbg 字段时按未知处理并放行，保证旧测试包仍能联机。
+ * - 正式版遇到未携带 ver/dbg 的旧客户端（例如 v1.3.0 及更早版本）一律拒绝，
+ *   避免旧正式版绕过版本校验；本机为测试版时仍放行旧客户端。
  */
 object OnlineVersionPolicy {
     fun isCompatible(local: OnlineAppInfo, remote: OnlinePeerInfo?): Boolean {
-        if (remote == null) return true
-        if (local.debuggable || remote.debuggable) return true
+        if (local.debuggable) return true
+        if (remote == null) return false
+        if (remote.debuggable) return true
         val localVer = local.versionName.trim()
         val remoteVer = remote.versionName.trim()
-        if (localVer.isEmpty() || remoteVer.isEmpty()) return true
+        if (localVer.isEmpty() || remoteVer.isEmpty()) return false
         return localVer == remoteVer
     }
 
     fun mismatchMessage(local: OnlineAppInfo, remote: OnlinePeerInfo?): String {
-        val remoteVer = remote?.versionName?.trim().orEmpty().ifEmpty { "未知" }
+        if (remote == null) {
+            return "无法联机：本机是正式版，对方为旧版客户端或未提供版本信息"
+        }
+        val remoteVer = remote.versionName.trim().ifEmpty { "未知" }
         return "版本不一致：双方都是正式版时需要版本号一致（本机 ${local.versionName}，对方 $remoteVer）"
     }
 }
