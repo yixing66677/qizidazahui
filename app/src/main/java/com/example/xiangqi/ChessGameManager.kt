@@ -101,6 +101,24 @@ class ChessGameManager {
         val fenAfter: String
     )
 
+    /** 循环违规预警：violator 为持续长将/长捉的一方；null 表示双方同时循环，继续重复将判和。 */
+    data class PerpetualWarning(val kind: String, val violator: Side?)
+
+    companion object {
+        /** 自然限着：连续 60 回合（120 半回合）无吃子判和。 */
+        const val NATURAL_LIMIT_PLIES = 120
+
+        /** 自然限着剩余步数预警阈值（按顺序优先提醒更接近终局的档位）。 */
+        val NATURAL_WARNING_REMAINING: List<Int> = listOf(20, 10, 5, 3, 2, 1)
+
+        /**
+         * 返回本次应当弹出的自然限着预警阈值；null 表示无需提醒。
+         * 采用“小于等于阈值”判断，避免一次走子跨过多个回合时漏报。
+         */
+        fun nextNaturalWarningThreshold(remainingPlies: Int, warned: Set<Int>): Int? =
+            NATURAL_WARNING_REMAINING.firstOrNull { remainingPlies <= it && it !in warned }
+    }
+
     /** 当前棋盘。 */
     var board: Array<CharArray> = ChessRule.initialBoard()
         private set
@@ -316,10 +334,47 @@ class ChessGameManager {
                 GameResult.Stalemate(turn.opposite())
         }
         // 自然限着：连续 60 回合（120 半回合）双方都没有吃子判和
-        if (noCapturePlies() >= 120) return GameResult.Draw
+        if (noCapturePlies() >= NATURAL_LIMIT_PLIES) return GameResult.Draw
         // 重复局面：区分长将、长捉同一子（违规方判负）与普通重复和棋
         if (currentOccurrence() >= 3) return perpetualAdjudication() ?: GameResult.Draw
         return GameResult.Playing
+    }
+
+    /** 距 120 步自然限着判和还剩多少步（半回合），最低为 0。 */
+    fun naturalLimitRemaining(): Int =
+        (NATURAL_LIMIT_PLIES - noCapturePlies()).coerceAtLeast(0)
+
+    /**
+     * 当前局面第 2 次出现时的循环预警：根据上一次出现到这一次之间的循环着法，
+     * 判断是否已有单方每步将军/追捉同一子，或双方同时循环。
+     * 终局或尚未形成第二次重复时返回 null。
+     */
+    fun perpetualWarning(): PerpetualWarning? {
+        if (evaluateResult() != GameResult.Playing) return null
+        val occ = occurrencePositions()
+        if (occ.size != 2) return null
+        val e = evaluateCycle(occ[0], occ[1])
+        return when {
+            e.redCheck && e.blackCheck -> PerpetualWarning("长将", null)
+            e.redCheck -> PerpetualWarning("长将", Side.RED)
+            e.blackCheck -> PerpetualWarning("长将", Side.BLACK)
+            e.redChase && e.blackChase -> PerpetualWarning("长捉", null)
+            e.redChase -> PerpetualWarning("长捉", Side.RED)
+            e.blackChase -> PerpetualWarning("长捉", Side.BLACK)
+            else -> null
+        }
+    }
+
+    /** 和棋终局的具体原因，用于给玩家明确提示。 */
+    fun drawReasonText(): String {
+        if (noCapturePlies() >= NATURAL_LIMIT_PLIES) return "60 回合自然限着"
+        val occ = occurrencePositions()
+        if (occ.size >= 3) {
+            val e = evaluateCycle(occ[occ.size - 2], occ[occ.size - 1])
+            if (e.redCheck && e.blackCheck) return "双方长将循环"
+            if (e.redChase && e.blackChase) return "双方长捉循环"
+        }
+        return "三次重复局面"
     }
 
     /**
@@ -327,13 +382,31 @@ class ChessGameManager {
      * 一方每步都将军则为长将判负（双方都长将则和）；否则一方每步都威胁吃对方同一个棋子则为长捉判负；其余普通和棋。
      */
     fun perpetualAdjudication(): GameResult? {
-        val keys = positionKeys()
-        val cur = positionKey(currentFen())
-        val occ = keys.indices.filter { keys[it] == cur }
+        val occ = occurrencePositions()
         if (occ.size < 3) return null
-        val from = occ[occ.size - 2]
-        val to = occ[occ.size - 1]
-        if (to <= from) return null
+        val e = evaluateCycle(occ[occ.size - 2], occ[occ.size - 1])
+        if (e.redCheck && e.blackCheck) return GameResult.Draw
+        if (e.redCheck) return GameResult.PerpetualViolation(Side.BLACK, "长将")
+        if (e.blackCheck) return GameResult.PerpetualViolation(Side.RED, "长将")
+        if (e.redChase && e.blackChase) return GameResult.Draw
+        if (e.redChase) return GameResult.PerpetualViolation(Side.BLACK, "长捉")
+        if (e.blackChase) return GameResult.PerpetualViolation(Side.RED, "长捉")
+        return GameResult.Draw
+    }
+
+    private data class CycleEval(
+        val redCheck: Boolean,
+        val blackCheck: Boolean,
+        val redChase: Boolean,
+        val blackChase: Boolean
+    )
+
+    /**
+     * 分析 [from] 到 [to] 这两次相同局面之间的循环着法：
+     * 统计双方是否每一步都在将军，或每一步都在威胁吃对方同一个棋子。
+     */
+    private fun evaluateCycle(from: Int, to: Int): CycleEval {
+        if (to <= from) return CycleEval(false, false, false, false)
         val (startBoard, _) = ChessRule.parseFen(startFenSnapshot)
         var nextId = 1
         val ids = Array(10) { IntArray(9) { 0 } }
@@ -369,15 +442,16 @@ class ChessGameManager {
         }
         val redCheck = anyMove[0] && allCheck[0]
         val blackCheck = anyMove[1] && allCheck[1]
-        if (redCheck && blackCheck) return GameResult.Draw
-        if (redCheck) return GameResult.PerpetualViolation(Side.BLACK, "长将")
-        if (blackCheck) return GameResult.PerpetualViolation(Side.RED, "长将")
         val redChase = anyMove[0] && !(chaseSets[0]?.isEmpty() ?: true)
         val blackChase = anyMove[1] && !(chaseSets[1]?.isEmpty() ?: true)
-        if (redChase && blackChase) return GameResult.Draw
-        if (redChase) return GameResult.PerpetualViolation(Side.BLACK, "长捉")
-        if (blackChase) return GameResult.PerpetualViolation(Side.RED, "长捉")
-        return GameResult.Draw
+        return CycleEval(redCheck, blackCheck, redChase, blackChase)
+    }
+
+    /** 当前局面在起始局面与历史中出现的全部位置索引（含此刻）。 */
+    private fun occurrencePositions(): List<Int> {
+        val keys = positionKeys()
+        val key = positionKey(currentFen())
+        return keys.indices.filter { keys[it] == key }
     }
 
     /** 最近一次吃子之后连续的无吃子半回合数（用于象棋 60 回合自然限着）。 */

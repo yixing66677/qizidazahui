@@ -1,0 +1,4 @@
+Chess pieces: "cburnett" set by Colin M.L. Burnett.
+Source: https://github.com/lichess-org/lila/tree/master/public/piece/cburnett
+License: GNU General Public License v2 or later / Creative Commons Attribution-ShareAlike 3.0 Unported (same as Wikimedia Commons "Chess pieces" by Cburnett).
+Converted from SVG to 160x160 transparent PNG for offline use in Bughouse mode.

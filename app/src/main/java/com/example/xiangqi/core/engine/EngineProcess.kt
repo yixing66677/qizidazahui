@@ -37,8 +37,10 @@ class EngineProcess(
         workDir = File(context.filesDir, subDirName)
         if (!workDir.exists()) workDir.mkdirs()
 
-        // 复制权重/数据文件
-        for (asset in assetFiles) copyAssetIfNeeded(context, asset, File(workDir, asset))
+        // 复制权重/数据文件（覆盖安装 APK 后会自动刷新为新版资产）
+        for (asset in assetFiles) {
+            EngineAssetCache.copyAssetIfNeeded(context, asset, File(workDir, asset))
+        }
 
         // 解析可执行体
         val native = File(context.applicationInfo.nativeLibraryDir, nativeLibName)
@@ -47,7 +49,7 @@ class EngineProcess(
             binarySource = "nativeLibraryDir"
         } else {
             val fallback = File(workDir, nativeLibName)
-            copyAssetIfNeeded(context, nativeLibName, fallback)
+            EngineAssetCache.copyAssetIfNeeded(context, nativeLibName, fallback)
             chmod(fallback)
             binaryFile = fallback
             binarySource = "filesDir(chmod)"
@@ -65,22 +67,7 @@ class EngineProcess(
         try { p?.destroy() } catch (_: Exception) {}
     }
 
-    /** 从 assets 复制到目标（已存在且非空则跳过；原子写临时文件再重命名）。 */
-    private fun copyAssetIfNeeded(context: Context, assetName: String, target: File) {
-        if (target.exists() && target.length() > 0L) return
-        target.parentFile?.mkdirs()
-        val tmp = File(target.parentFile, target.name + ".tmp")
-        context.assets.open(assetName).use { input ->
-            tmp.outputStream().use { out -> input.copyTo(out, bufferSize = 128 * 1024); out.flush() }
-        }
-        if (!tmp.renameTo(target)) {
-            context.assets.open(assetName).use { i ->
-                target.outputStream().use { o -> i.copyTo(o, bufferSize = 128 * 1024) }
-            }
-            tmp.delete()
-        }
-    }
-
+    
     private fun chmod(file: File) {
         try {
             ProcessBuilder("chmod", "755", file.absolutePath).redirectErrorStream(true).start().waitFor()

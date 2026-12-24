@@ -282,12 +282,13 @@ object BanqiRules {
     }
 
     private fun finishTurn(state: BanqiState) {
-        if (state.quietPlies >= DRAW_PLIES) {
-            state.winner = 2
-            return
-        }
+        // 无子可动应优先于步数和棋：若恰好走到第 120 个安静半回合并困死对手，仍算获胜。
         if (legalMoves(state, state.turn).isEmpty()) {
             state.winner = 1 - state.turn
+            return
+        }
+        if (state.quietPlies >= DRAW_PLIES) {
+            state.winner = 2
         }
     }
 

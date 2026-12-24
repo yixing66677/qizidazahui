@@ -3,6 +3,17 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <!-- 联机模式：经典蓝牙 RFCOMM 连接与配对设备查询 -->
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-permission
+        android:name="android.permission.BLUETOOTH_SCAN"
+        android:usesPermissionFlags="neverForLocation" />
+    <uses-feature android:name="android.hardware.bluetooth" android:required="false" />
 
     <queries>
         <intent>
@@ -50,6 +61,11 @@
 
         <activity
             android:name=".games.chess.ChessActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
+            android:name=".games.bughouse.BughouseActivity"
             android:exported="false"
             android:windowSoftInputMode="adjustResize" />
 
@@ -133,6 +149,13 @@
         <activity android:name=".games.other.SudokuActivity" android:exported="false" />
         <activity android:name=".games.other.MastermindActivity" android:exported="false" />
         <activity android:name=".games.other.SokobanActivity" android:exported="false" />
+        <activity
+            android:name=".games.rubik3d.Rubik3DListActivity"
+            android:exported="false" />
+        <activity
+            android:name=".games.rubik3d.Cube3DActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden" />
         <activity android:name=".games.other.HexActivity" android:exported="false" />
         <activity android:name=".games.other.QuoridorActivity" android:exported="false" />
         <activity android:name=".games.other.HavannahActivity" android:exported="false" />
@@ -146,6 +169,11 @@
 
         <activity
             android:name=".games.variant.VariantGameActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
+            android:name=".online.OnlineLobbyActivity"
             android:exported="false"
             android:windowSoftInputMode="adjustResize" />
     </application>

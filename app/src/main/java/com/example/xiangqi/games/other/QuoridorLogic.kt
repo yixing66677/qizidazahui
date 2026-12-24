@@ -104,22 +104,37 @@ object QuoridorRules {
     private fun pathsOk(pawns: IntArray, h: BooleanArray, v: BooleanArray): Boolean =
         bfsDist(pawns[0], 0, h, v) < INF && bfsDist(pawns[1], N - 1, h, v) < INF
 
+    /**
+     * 墙位本身是否为空且不与平行邻位重叠。
+     * 一面横墙占满 wc、wc+1 两列之间的边界，因此同排相邻槽位 (wr, wc±1) 会重叠；
+     * 竖墙占满 wr、wr+1 两行之间的边界，同列相邻槽位 (wr±1, wc) 会重叠；
+     * 同槽位的横竖墙会在中心交叉，也要排除。
+     */
+    fun isWallSlotFree(kind: Int, wr: Int, wc: Int, h: BooleanArray, v: BooleanArray): Boolean {
+        if (wr !in 0 until W || wc !in 0 until W) return false
+        val idx = wr * W + wc
+        if (h[idx] || v[idx]) return false
+        return if (kind == H_KIND) {
+            (wc == 0 || !h[idx - 1]) && (wc == W - 1 || !h[idx + 1])
+        } else {
+            (wr == 0 || !v[idx - W]) && (wr == W - 1 || !v[idx + W])
+        }
+    }
+
     /** 指定类型/位置的围栏是否可放（有空余、不重叠不交叉、不封死任一方）。 */
     fun canPlaceWall(
         kind: Int, wr: Int, wc: Int, pawns: IntArray, h: BooleanArray, v: BooleanArray,
         wallsLeft: IntArray, side: Int
     ): Boolean {
-        if (wr !in 0 until W || wc !in 0 until W || side !in 1..2) return false
-        if (wallsLeft[side - 1] <= 0) return false
+        if (side !in 1..2 || wallsLeft[side - 1] <= 0) return false
+        if (!isWallSlotFree(kind, wr, wc, h, v)) return false
         val idx = wr * W + wc
         return if (kind == H_KIND) {
-            if (h[idx] || v[idx]) return false
             h[idx] = true
             val ok = pathsOk(pawns, h, v)
             h[idx] = false
             ok
         } else {
-            if (v[idx] || h[idx]) return false
             v[idx] = true
             val ok = pathsOk(pawns, h, v)
             v[idx] = false
@@ -134,9 +149,75 @@ object QuoridorRules {
     fun removeWall(kind: Int, wr: Int, wc: Int, h: BooleanArray, v: BooleanArray) {
         if (kind == H_KIND) h[wr * W + wc] = false else v[wr * W + wc] = false
     }
+
+    /** 全盘围栏布局是否合法：不允许同槽位横竖交叉、平行相邻槽位重叠。 */
+    fun isWallLayoutValid(h: BooleanArray, v: BooleanArray): Boolean {
+        for (r in 0 until W) for (c in 0 until W) {
+            val idx = r * W + c
+            if (h[idx] && v[idx]) return false
+            if (h[idx] && c + 1 < W && h[idx + 1]) return false
+            if (v[idx] && r + 1 < W && v[idx + W]) return false
+        }
+        return true
+    }
+
+    /** 存档解析后的完整对局状态。 */
+    data class SavedState(
+        val pawns: IntArray,
+        val wallsLeft: IntArray,
+        val turn: Int,
+        val over: Boolean,
+        val winner: Int,
+        val wallHorizontal: Boolean,
+        val hWalls: BooleanArray,
+        val vWalls: BooleanArray
+    )
+
+    /**
+     * 解析并完整校验存档。任何字段残缺、字符非法、围栏重叠/交叉、
+     * 围栏数量与剩余数不一致、终局与棋子位置矛盾、或某方无路可走，都返回 null。
+     */
+    fun decodeState(raw: String?): SavedState? {
+        if (raw == null) return null
+        val p = raw.split("|")
+        if (p.size != 8) return null
+        val pnList = p[0].split(",").map { it.toIntOrNull() ?: return null }
+        val wlList = p[1].split(",").map { it.toIntOrNull() ?: return null }
+        if (pnList.size != 2 || pnList.any { it !in 0 until N * N } || pnList[0] == pnList[1]) return null
+        if (wlList.size != 2 || wlList.any { it !in 0..10 }) return null
+        val turn = when (p[2]) { "1" -> 1; "2" -> 2; else -> return null }
+        if (p[3] != "0" && p[3] != "1") return null
+        val over = p[3] == "1"
+        val winner = p[4].toIntOrNull() ?: return null
+        val wallHorizontal = when (p[5]) { "1" -> true; "0" -> false; else -> return null }
+        val hs = p[6]; val vs = p[7]
+        if (hs.length != W * W || vs.length != W * W) return null
+        val h = BooleanArray(W * W); val v = BooleanArray(W * W)
+        for (i in 0 until W * W) {
+            val hc = hs[i]; val vc = vs[i]
+            if (hc != '0' && hc != '1') return null
+            if (vc != '0' && vc != '1') return null
+            h[i] = hc == '1'; v[i] = vc == '1'
+        }
+        if (!isWallLayoutValid(h, v)) return null
+        val placed = h.count { it } + v.count { it }
+        if (placed != (10 - wlList[0]) + (10 - wlList[1])) return null
+        val pawns = pnList.toIntArray()
+        val wallsLeft = wlList.toIntArray()
+        val w1 = hasWon(pawns, 1); val w2 = hasWon(pawns, 2)
+        if (over) {
+            if (winner !in 1..2) return null
+            if (winner == 1 && (!w1 || w2)) return null
+            if (winner == 2 && (!w2 || w1)) return null
+        } else {
+            if (winner != 0 || w1 || w2) return null
+        }
+        if (!pathsOk(pawns, h, v)) return null
+        return SavedState(pawns, wallsLeft, turn, over, winner, wallHorizontal, h, v)
+    }
 }
 
-object QuoridorAi {
+private object QuoridorAiLegacy {
     data class Move(
         val to: Int = -1,
         val wallKind: Int = -1,
@@ -196,7 +277,7 @@ object QuoridorAi {
             if (wallsLeft[me] > 0) {
                 for (kind in 0..1) for (wr in 0 until 8) for (wc in 0 until 8) {
                     val idx = wr * 8 + wc
-                    if (h[idx] || v[idx]) continue
+                    if (!QuoridorRules.isWallSlotFree(kind, wr, wc, h, v)) continue
                     if (kind == 0) h[idx] = true else v[idx] = true
                     val ok = QuoridorRules.bfsDist(pawns[0], 0, h, v) < QuoridorRules.INF &&
                         QuoridorRules.bfsDist(pawns[1], 8, h, v) < QuoridorRules.INF

@@ -224,6 +224,9 @@ class MinesweeperGame(
             val ec = p[6].toIntOrNull() ?: return false
             if (rc !in 0..rows * cols || fl !in 0..totalMines) return false
             if (er !in -1 until rows || ec !in -1 until cols) return false
+            // 胜利必须已结束；未开始的对局不可能结束或胜利
+            if (wn && !en) return false
+            if (!st && (en || wn)) return false
             fun readGrid(part: String, target: Array<BooleanArray>): Boolean {
                 val rr = part.split("/")
                 if (rr.size != rows) return false
@@ -239,7 +242,28 @@ class MinesweeperGame(
                 }
                 return true
             }
-            if (!readGrid(p[7], mine) || !readGrid(p[8], revealed) || !readGrid(p[9], flagged)) return false
+            // 先完整解析到临时数组，任何一段损坏都不改动当前对局（避免半途污染）
+            val newMine = Array(rows) { BooleanArray(cols) }
+            val newRevealed = Array(rows) { BooleanArray(cols) }
+            val newFlagged = Array(rows) { BooleanArray(cols) }
+            if (!readGrid(p[7], newMine) || !readGrid(p[8], newRevealed) || !readGrid(p[9], newFlagged)) return false
+            // 校验各计数与棋盘一致，避免损坏存档造成“瞬间胜利/无限旗子/已翻雷”等异常状态
+            var mineCount = 0
+            var flagCount = 0
+            var revealedSafe = 0
+            for (r in 0 until rows) for (c in 0 until cols) {
+                if (newMine[r][c]) mineCount++
+                if (newFlagged[r][c]) flagCount++
+                if (newRevealed[r][c] && !newMine[r][c]) revealedSafe++
+            }
+            if (mineCount != (if (st) totalMines else 0)) return false
+            if (fl != totalMines - flagCount) return false
+            if (rc != revealedSafe) return false
+            for (r in 0 until rows) {
+                mine[r] = newMine[r]
+                revealed[r] = newRevealed[r]
+                flagged[r] = newFlagged[r]
+            }
             started = st; ended = en; won = wn
             revealedCount = rc; flagsLeft = fl; explodedR = er; explodedC = ec
             return true

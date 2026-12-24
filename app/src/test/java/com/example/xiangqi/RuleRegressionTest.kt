@@ -498,14 +498,35 @@ class RuleRegressionTest {
         val g = ChessGameManager()
         g.reset(false)
         // 红马 b0↔c2，黑马 b9↔c7 往返 30 个循环 = 120 半回合无吃子
-        repeat(30) {
+        repeat(30) { round ->
             assertTrue(g.playMove(Move(9, 1, 7, 2)))
             assertTrue(g.playMove(Move(0, 1, 2, 2)))
             assertTrue(g.playMove(Move(7, 2, 9, 1)))
             assertTrue(g.playMove(Move(2, 2, 0, 1)))
+            if (round == 24) {
+                assertEquals(100, g.noCapturePlies())
+                assertEquals(20, g.naturalLimitRemaining())
+            }
         }
         assertEquals(120, g.noCapturePlies())
+        assertEquals(0, g.naturalLimitRemaining())
         assertEquals(GameResult.Draw, g.evaluateResult())
+        assertEquals("60 回合自然限着", g.drawReasonText())
+    }
+
+    @Test
+    fun xiangqiNaturalLimitWarningThresholds() {
+        assertNull(ChessGameManager.nextNaturalWarningThreshold(21, emptySet()))
+        assertEquals(20, ChessGameManager.nextNaturalWarningThreshold(20, emptySet())!!)
+        assertEquals(20, ChessGameManager.nextNaturalWarningThreshold(19, emptySet())!!)
+        assertNull(ChessGameManager.nextNaturalWarningThreshold(19, setOf(20)))
+        assertEquals(10, ChessGameManager.nextNaturalWarningThreshold(8, setOf(20))!!)
+        assertEquals(5, ChessGameManager.nextNaturalWarningThreshold(4, setOf(20, 10))!!)
+        assertNull(ChessGameManager.nextNaturalWarningThreshold(4, setOf(20, 10, 5)))
+        assertEquals(3, ChessGameManager.nextNaturalWarningThreshold(3, setOf(20, 10, 5))!!)
+        assertEquals(2, ChessGameManager.nextNaturalWarningThreshold(2, setOf(20, 10, 5, 3))!!)
+        assertEquals(1, ChessGameManager.nextNaturalWarningThreshold(1, setOf(20, 10, 5, 3, 2))!!)
+        assertNull(ChessGameManager.nextNaturalWarningThreshold(1, setOf(20, 10, 5, 3, 2, 1)))
     }
 
     @Test
@@ -525,6 +546,59 @@ class RuleRegressionTest {
         r as GameResult.PerpetualViolation
         assertEquals(Side.BLACK, r.winner)
         assertEquals("长将", r.kind)
+    }
+
+    @Test
+    fun xiangqiPerpetualCheckWarnsAtSecondCycle() {
+        val b = com.example.xiangqi.ChessRule.emptyBoard()
+        b[0][4] = 'k'; b[9][5] = 'K'; b[2][3] = 'R'
+        val g = ChessGameManager()
+        g.reset(false)
+        g.setPosition(b, Side.RED)
+        val cycle = listOf(
+            Move(2, 3, 2, 4), Move(0, 4, 0, 3),
+            Move(2, 4, 2, 3), Move(0, 3, 0, 4)
+        )
+        for (m in cycle) assertTrue(g.playMove(m))
+        assertEquals(2, g.currentOccurrence())
+        assertEquals(GameResult.Playing, g.evaluateResult())
+        val w = g.perpetualWarning()
+        assertTrue("第二次重复时应给长将预警", w != null)
+        assertEquals("长将", w!!.kind)
+        assertEquals(Side.RED, w.violator)
+        // 再循环一次仍应正常判负
+        for (m in cycle) assertTrue(g.playMove(m))
+        val r = g.evaluateResult()
+        assertTrue("第三次重复应判长将负", r is GameResult.PerpetualViolation)
+        r as GameResult.PerpetualViolation
+        assertEquals(Side.BLACK, r.winner)
+        assertNull("终局时不再返回预警", g.perpetualWarning())
+    }
+
+    @Test
+    fun xiangqiPerpetualChaseWarnsAtSecondCycle() {
+        val b = com.example.xiangqi.ChessRule.emptyBoard()
+        b[0][3] = 'k'; b[9][5] = 'K'; b[2][7] = 'n'; b[2][5] = 'R'
+        val g = ChessGameManager()
+        g.reset(false)
+        g.setPosition(b, Side.RED)
+        val cycle = listOf(
+            Move(2, 5, 2, 6), Move(0, 3, 0, 4),
+            Move(2, 6, 2, 5), Move(0, 4, 0, 3)
+        )
+        for (m in cycle) assertTrue(g.playMove(m))
+        assertEquals(2, g.currentOccurrence())
+        assertEquals(GameResult.Playing, g.evaluateResult())
+        val w = g.perpetualWarning()
+        assertTrue("第二次重复时应给长捉预警", w != null)
+        assertEquals("长捉", w!!.kind)
+        assertEquals(Side.RED, w.violator)
+        for (m in cycle) assertTrue(g.playMove(m))
+        val r = g.evaluateResult()
+        assertTrue("第三次重复应判长捉负", r is GameResult.PerpetualViolation)
+        r as GameResult.PerpetualViolation
+        assertEquals(Side.BLACK, r.winner)
+        assertEquals("长捉", r.kind)
     }
 
     @Test

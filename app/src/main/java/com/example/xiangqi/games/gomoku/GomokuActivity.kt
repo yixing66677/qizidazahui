@@ -22,6 +22,9 @@ import com.example.xiangqi.core.engine.PiskvorkEngine
 import com.example.xiangqi.core.GameSaves
 import com.example.xiangqi.core.GameStore
 import com.example.xiangqi.labelForDepth
+import com.example.xiangqi.online.OnlineGame
+import com.example.xiangqi.online.OnlineGameController
+import com.example.xiangqi.online.OnlineSession
 import kotlinx.coroutines.launch
 
 /**
@@ -46,6 +49,8 @@ class GomokuActivity : AppCompatActivity() {
 
     private var busy = false
     private var generation = 0
+    private var onlineMode = false
+    private var onlineController: OnlineGameController? = null
 
     /** 0=自由，1=标准，2=连珠（由主菜单入口传入）。 */
     private var rule: Int = GomokuRule.RULE_FREE
@@ -99,13 +104,28 @@ class GomokuActivity : AppCompatActivity() {
         boardView.onPointTap = { r, c -> onPointTap(r, c) }
 
         // 载入上次对局与翻转设置
-        boardView.flipped = getSharedPreferences("gomoku", MODE_PRIVATE).getBoolean("flipped", false)
+        onlineMode = OnlineSession.isOnlineIntent(intent)
+        boardView.flipped = false
         engine.setRule(rule)
-        val saved = GameStore.get(this, saveKey)
-        if (saved == null || !game.loadState(saved, rule)) game.reset(GOMOKU_SIZE, rule)
+        if (onlineMode) {
+            val myFirst = intent.getBooleanExtra(OnlineSession.EXTRA_MY_FIRST, true)
+            val extraSize = intent.getIntExtra(OnlineSession.EXTRA_SIZE, GOMOKU_SIZE)
+            val size = if (rule == GomokuRule.RULE_FREE && GomokuRule.isValidFreeSize(extraSize)) extraSize else GOMOKU_SIZE
+            game.blackIsComputer = false
+            game.whiteIsComputer = false
+            game.hintDepth = intent.getIntExtra(OnlineSession.EXTRA_HINT_DEPTH, EngineLevel.ADVANCED.depth)
+            game.editMode = false
+            game.reset(size, rule)
+            boardView.flipped = !myFirst
+        } else {
+            boardView.flipped = getSharedPreferences("gomoku", MODE_PRIVATE).getBoolean("flipped", false)
+            val saved = GameStore.get(this, saveKey)
+            if (saved == null || !game.loadState(saved, rule)) game.reset(GOMOKU_SIZE, rule)
+        }
         boardView.board = game.board
 
         setupButtons()
+        if (onlineMode) setupOnline()
 
         lifecycleScope.launch {
             engine.start()
@@ -124,9 +144,73 @@ class GomokuActivity : AppCompatActivity() {
         refreshBoard()
     }
 
+    // ---------------- 联机模式 ----------------
+
+    private fun onlineKind(): OnlineGame = when (rule) {
+        GomokuRule.RULE_STANDARD -> OnlineGame.GOMOKU_STANDARD
+        GomokuRule.RULE_RENJU -> OnlineGame.GOMOKU_RENJU
+        else -> OnlineGame.GOMOKU_FREE
+    }
+
+    private fun setupOnline() {
+        val first = intent.getBooleanExtra(OnlineSession.EXTRA_MY_FIRST, true)
+        val ctrl = OnlineGameController(
+            activity = this,
+            dialogs = dialogs,
+            kind = onlineKind(),
+            initialFirst = first,
+            getHintDepth = { game.hintDepth },
+            setHintDepth = { game.hintDepth = it },
+            getState = { game.saveState() },
+            applySnapshot = { s ->
+                game.loadState(s, rule)
+                game.blackIsComputer = false
+                game.whiteIsComputer = false
+                game.editMode = false
+                editBarScroll.visibility = android.view.View.GONE
+                refreshBoard()
+            },
+            afterSnapshotApplied = { checkOnlineResult() },
+            isMyTurn = { onlineController?.meFirst?.let { (game.turn == GomokuRule.BLACK) == it } ?: false },
+            canUndo = { game.canUndo() },
+            performHint = { runHintNow() },
+            performUndoSteps = { },
+            resumeDeadPhase = { },
+            isDeadPhase = { false },
+            resetGame = { depth, myFirst ->
+                cancelThinking()
+                game.hintDepth = depth
+                game.blackIsComputer = false
+                game.whiteIsComputer = false
+                game.editMode = false
+                editBarScroll.visibility = android.view.View.GONE
+                val size = if (rule == GomokuRule.RULE_FREE && GomokuRule.isValidFreeSize(game.size)) game.size else GOMOKU_SIZE
+                game.reset(size, rule)
+                boardView.flipped = !myFirst
+                refreshBoard()
+            },
+            flipBoard = { boardView.flipped = !boardView.flipped },
+            showRecord = { showRecordText() },
+            showAbout = { showAbout() },
+            exitApp = { doExit() },
+            onLeaveMatch = { finish() }
+        )
+        onlineController = ctrl
+        ctrl.start()
+    }
+
+    private fun checkOnlineResult() {
+        val r = game.result()
+        if (r != GomokuResult.Playing) handleResult(r)
+    }
+
     // ---------------- 弹窗 ----------------
 
     private fun showNewGameDialog() {
+        if (onlineMode) {
+            onlineController?.showNewGamePanel()
+            return
+        }
         val ruleNames = listOf("自由五子棋", "标准五子棋", "连珠（禁手）")
         var sizeRowHolder: OptionRow? = null
         val freeSizeLabels = GomokuRule.FREE_SIZES.map { getString(R.string.size_n, it) }
@@ -188,6 +272,10 @@ class GomokuActivity : AppCompatActivity() {
     }
 
     private fun showSettingsDialog() {
+        if (onlineMode) {
+            onlineController?.showSettingsPanel()
+            return
+        }
         val rows = listOf(
             OptionRow(getString(R.string.label_black), listOf(getString(R.string.opt_player), getString(R.string.opt_computer)), if (game.blackIsComputer) 1 else 0),
             OptionRow(getString(R.string.label_white), listOf(getString(R.string.opt_player), getString(R.string.opt_computer)), if (game.whiteIsComputer) 1 else 0),
@@ -214,7 +302,13 @@ class GomokuActivity : AppCompatActivity() {
         }
     }
 
-    private fun showMenuDialog() = dialogs.showMenuPanel { handleMenuAction(it) }
+    private fun showMenuDialog() {
+        if (onlineMode) {
+            onlineController?.showMenu()
+            return
+        }
+        dialogs.showMenuPanel { handleMenuAction(it) }
+    }
 
     private fun handleMenuAction(action: MenuAction) {
         when (action) {
@@ -304,6 +398,10 @@ class GomokuActivity : AppCompatActivity() {
     // ---------------- 悔棋 / 提示 / 返回 ----------------
 
     private fun onUndo() {
+        if (onlineMode) {
+            if (!busy) onlineController?.requestUndo()
+            return
+        }
         if (busy || game.editMode) return
         if (!game.canUndo()) {
             toast("没有可悔棋的着法")
@@ -314,11 +412,20 @@ class GomokuActivity : AppCompatActivity() {
     }
 
     private fun onHint() {
+        if (onlineMode) {
+            if (!busy) onlineController?.requestHint()
+            return
+        }
         if (busy || game.editMode) return
         if (game.isComputerTurn()) {
             toast("轮到电脑，无需提示")
             return
         }
+        runHintNow()
+    }
+
+    private fun runHintNow() {
+        if (busy || game.editMode) return
         if (game.result() != GomokuResult.Playing) return
         lifecycleScope.launch {
             val gen = generation
@@ -333,8 +440,8 @@ class GomokuActivity : AppCompatActivity() {
             if (gen != generation) return@launch
             var pos = raw?.let { GomokuRule.parsePiskvorkMove(it, game.board.size) }
             if (pos == null || !GomokuRule.canPlace(game.board, pos.first, pos.second) || game.isForbiddenMove(pos.first, pos.second)) {
-                // 引擎未返回或给出禁手时，改用内置 AI，并同样过滤连珠禁手点
-                pos = GomokuAi.bestMove(game.board, side) { r, c -> game.isForbiddenMove(r, c) }
+                // 引擎未返回或给出禁手时，改用内置 AI，并同样过滤连珠禁手点（黑方禁手只限制黑棋）
+                pos = GomokuAi.bestMoveWithForbidden(game.board, side) { who, r, c -> game.isForbiddenMoveFor(who, r, c) }
             }
             setBusy(false)
             if (gen != generation) return@launch
@@ -346,6 +453,10 @@ class GomokuActivity : AppCompatActivity() {
 
     private fun onBack() {
         if (dialogs.back()) return
+        if (onlineMode) {
+            onlineController?.confirmLeave()
+            return
+        }
         if (game.editMode) {
             exitEditMode(cancel = true)
             runComputerIfNeeded()
@@ -362,6 +473,14 @@ class GomokuActivity : AppCompatActivity() {
             return
         }
         if (busy) return
+        if (onlineMode) {
+            val c = onlineController ?: return
+            if (c.isEnded()) { toast("本局已结束，可点击新局再来一盘"); return }
+            if (c.isBusyWaiting()) return
+            if (!(c.meFirst && game.turn == GomokuRule.BLACK || !c.meFirst && game.turn != GomokuRule.BLACK)) {
+                toast("还没轮到你走棋"); return
+            }
+        }
         if (game.result() != GomokuResult.Playing) return
         if (game.isComputerTurn()) return
         if (!GomokuRule.canPlace(game.board, row, col)) return
@@ -372,12 +491,21 @@ class GomokuActivity : AppCompatActivity() {
         if (!game.play(row, col)) return
         refreshBoard()
         val result = game.result()
+        if (onlineMode) {
+            onlineController?.onLocalStateChanged()
+            if (result != GomokuResult.Playing) {
+                onlineController?.markEnded()
+                handleResult(result)
+            }
+            return
+        }
         if (result != GomokuResult.Playing) handleResult(result) else runComputerIfNeeded()
     }
 
     // ---------------- 电脑走棋 ----------------
 
     private fun runComputerIfNeeded() {
+        if (onlineMode) return
         if (busy || game.editMode) return
         if (!game.isComputerTurn()) return
         if (game.result() != GomokuResult.Playing) {
@@ -405,7 +533,7 @@ class GomokuActivity : AppCompatActivity() {
                 var pos = raw?.let { GomokuRule.parsePiskvorkMove(it, game.board.size) }
                 // 引擎走法缺失、非法或是连珠禁手时，降级内置 AI（同样避开禁手）
                 if (pos == null || !GomokuRule.canPlace(game.board, pos.first, pos.second) || game.isForbiddenMove(pos.first, pos.second)) {
-                    pos = GomokuAi.bestMove(game.board, side) { r, c -> game.isForbiddenMove(r, c) }
+                    pos = GomokuAi.bestMoveWithForbidden(game.board, side) { who, r, c -> game.isForbiddenMoveFor(who, r, c) }
                 }
                 if (gen != generation || !game.isComputerTurn() || pos == null) break
                 if (!GomokuRule.canPlace(game.board, pos.first, pos.second) || game.isForbiddenMove(pos.first, pos.second)) break
@@ -417,6 +545,8 @@ class GomokuActivity : AppCompatActivity() {
     }
 
     private fun handleResult(result: GomokuResult) {
+        if (result == GomokuResult.Playing) return
+        if (onlineMode) onlineController?.markEnded()
         val msg = when (result) {
             is GomokuResult.Win -> result.reason ?: ((if (result.blackWins) "黑方" else "白方") + "五连获胜！")
             GomokuResult.Draw -> "棋盘下满，平局"
@@ -520,7 +650,7 @@ class GomokuActivity : AppCompatActivity() {
     // ---------------- 刷新 ----------------
 
     private fun persistState() {
-        if (game.editMode) return
+        if (onlineMode || game.editMode) return
         GameStore.put(this, saveKey, game.saveState())
     }
 
@@ -529,12 +659,20 @@ class GomokuActivity : AppCompatActivity() {
         boardView.lastMove = game.lastMove
         boardView.hintMove = null
         boardView.invalidate()
-        btnUndo.isEnabled = game.canUndo() && !busy && !game.editMode
+        updateUndoEnabled()
+    }
+
+    private fun updateUndoEnabled() {
+        btnUndo.isEnabled = if (onlineMode) {
+            game.canUndo() && !busy && !(onlineController?.isBusyWaiting() ?: false) && !(onlineController?.isEnded() ?: false)
+        } else {
+            game.canUndo() && !busy && !game.editMode
+        }
     }
 
     private fun setBusy(b: Boolean) {
         busy = b
-        btnUndo.isEnabled = game.canUndo() && !busy && !game.editMode
+        updateUndoEnabled()
         thinkingIndicator.visibility = if (b) android.view.View.VISIBLE else android.view.View.GONE
     }
 
@@ -542,6 +680,8 @@ class GomokuActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        onlineController?.dispose()
+        onlineController = null
         engine.shutdownSync()
         engine.destroyScope()
     }

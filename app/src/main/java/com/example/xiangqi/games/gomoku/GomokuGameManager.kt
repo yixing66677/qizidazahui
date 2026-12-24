@@ -130,9 +130,12 @@ class GomokuGameManager {
     }
 
     /** 从存档恢复对局（含配置）；成功返回 true。 */
-    fun isForbiddenMove(r: Int, c: Int): Boolean {
+    fun isForbiddenMove(r: Int, c: Int): Boolean = isForbiddenMoveFor(turn, r, c)
+
+    /** 指定落子方是否为连珠禁手：只有黑棋有禁手，白棋不受限制。 */
+    fun isForbiddenMoveFor(side: Char, r: Int, c: Int): Boolean {
         if (!GomokuRule.canPlace(board, r, c)) return true
-        if (rule != GomokuRule.RULE_RENJU || turn != GomokuRule.BLACK) return false
+        if (rule != GomokuRule.RULE_RENJU || side != GomokuRule.BLACK) return false
         board[r][c] = GomokuRule.BLACK
         val forbidden = GomokuRule.renjuForbiddenReason(board, r, c) != null
         board[r][c] = GomokuRule.EMPTY
@@ -157,10 +160,15 @@ class GomokuGameManager {
             if (p[2].isEmpty() || p[2][0] != GomokuRule.BLACK && p[2][0] != GomokuRule.WHITE) return false
             val newTurn = p[2][0]
             val newHistory = ArrayList<Pair<Int, Int>>()
+            val seenHistory = Array(n) { BooleanArray(n) }
             if (p[3].isNotBlank()) for (t in p[3].split(" ")) {
                 val xy = t.split(",")
+                if (xy.size != 2) return false
                 val r = xy[0].toInt(); val c = xy[1].toInt()
                 if (r !in 0 until n || c !in 0 until n) return false
+                // 历史坐标不能重复，且必须确实对应终盘上的棋子（编辑局面会清空历史，不会出现例外）
+                if (seenHistory[r][c] || newBoard[r][c] == GomokuRule.EMPTY) return false
+                seenHistory[r][c] = true
                 newHistory.add(Pair(r, c))
             }
             val cfg = p[4].split(",")

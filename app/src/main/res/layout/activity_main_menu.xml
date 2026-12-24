@@ -8,7 +8,7 @@
     android:orientation="vertical"
     android:padding="16dp">
 
-    <!-- 顶部：左侧小块放音乐/音量，右侧全局“接入后端” -->
+    <!-- 顶部：左侧小块放音乐/音量，右侧紧凑“接入后端”+ 玩法搜索框 -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -46,15 +46,73 @@
                 android:textSize="12sp" />
         </LinearLayout>
 
-        <TextView
-            android:id="@+id/btnBackend"
-            style="@style/ActionButton"
+        <LinearLayout
+            android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginStart="10dp"
-            android:paddingTop="14dp"
-            android:paddingBottom="14dp"
-            android:text="接入后端"
-            android:textSize="17sp" />
+            android:layout_marginStart="8dp"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/btnBackend"
+                android:layout_width="88dp"
+                android:layout_height="wrap_content"
+                android:background="@drawable/btn_action"
+                android:clickable="true"
+                android:focusable="true"
+                android:fontFamily="serif"
+                android:gravity="center"
+                android:includeFontPadding="false"
+                android:maxLines="2"
+                android:ellipsize="end"
+                android:paddingLeft="4dp"
+                android:paddingRight="4dp"
+                android:paddingTop="5dp"
+                android:paddingBottom="5dp"
+                android:text="@string/btn_backend"
+                android:textColor="#FFFFFF"
+                android:textSize="12sp" />
+
+            <TextView
+                android:id="@+id/btnOnline"
+                android:layout_width="88dp"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:background="@drawable/btn_action"
+                android:clickable="true"
+                android:focusable="true"
+                android:fontFamily="serif"
+                android:gravity="center"
+                android:includeFontPadding="false"
+                android:paddingLeft="4dp"
+                android:paddingRight="4dp"
+                android:paddingTop="5dp"
+                android:paddingBottom="5dp"
+                android:text="联机模式"
+                android:textColor="#FFFFFF"
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <EditText
+            android:id="@+id/etMenuSearch"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:layout_marginStart="8dp"
+            android:background="@drawable/bg_search_input"
+            android:gravity="center_vertical"
+            android:hint="@string/menu_search_hint"
+            android:imeOptions="actionSearch"
+            android:importantForAutofill="no"
+            android:inputType="text"
+            android:maxLines="1"
+            android:paddingLeft="10dp"
+            android:paddingRight="10dp"
+            android:paddingTop="8dp"
+            android:paddingBottom="8dp"
+            android:singleLine="true"
+            android:textColor="#FFFFFF"
+            android:textColorHint="#E0CFA8"
+            android:textSize="13sp" />
     </LinearLayout>
 
     <TextView
@@ -80,6 +138,7 @@
 
     <!-- 棋种宫格由 MainMenuActivity 根据 GameCatalog 动态填充 -->
     <ScrollView
+        android:id="@+id/menuScroll"
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"

@@ -49,6 +49,12 @@
     <string name="btn_notice">公　告</string>
     <string name="btn_bgm">🎵 音乐</string>
     <string name="btn_volume">🔊 音量</string>
+    <string name="btn_backend">接入后端</string>
+    <string name="backend_connected_short">已接后端\n%1$s</string>
+    <string name="menu_search_hint">搜索玩法名…</string>
+    <string name="menu_search_empty">没有找到匹配的玩法</string>
+    <string name="search_cat_other">其他棋种</string>
+    <string name="search_cat_popular">其他游戏</string>
 
     <!-- 弹窗选项值 -->
     <string name="opt_player">棋手</string>

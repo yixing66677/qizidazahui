@@ -125,11 +125,29 @@ object JungleAi {
         return out
     }
 
+    /** 各兵种在空盘上的静态机动性（只依赖公开棋子与棋盘，不随局面变化）。 */
+    private val MOB = Array(9) { Array(N) { 0 } }
+    init {
+        for (rk in 1..8) {
+            for (pos in 0 until N) {
+                val probe = IntArray(N)
+                probe[pos] = rk // 红方为 +1..+8，仅用于计算无子阻挡时的可达格数
+                MOB[rk][pos] = legalMoves(probe, 1).size.coerceAtMost(8)
+            }
+        }
+    }
+
     fun apply(board: IntArray, from: Int, to: Int): IntArray {
         val nb = board.copyOf()
         nb[to] = nb[from]
         nb[from] = 0
         return nb
+    }
+
+    private fun nearOwnDen(side: Int, pos: Int): Boolean {
+        val den = if (side == 1) RED_DEN else BLACK_DEN
+        val dist = kotlin.math.abs(pos / COLS - den / COLS) + kotlin.math.abs(pos % COLS - den % COLS)
+        return dist <= 2
     }
 
     private fun isWinningMove(side: Int, from: Int, to: Int): Boolean =
@@ -257,17 +275,27 @@ object JungleAi {
         var bestScore = -INF
         var bestMv = -1
         var cutoff = false
-        for (m in ordered) {
+        val si = if (side == 1) 1 else 0
+        for ((moveIdx, m) in ordered.withIndex()) {
             val win = isWinningMove(side, m.first, m.second)
             val nb = apply(board, m.first, m.second)
+            val code = enc(m.first, m.second)
+            val killerHit = ply < 64 && (code == killers[si][ply][0] || code == killers[si][ply][1])
+            val tactical = win || board[m.second] != 0 || code == ttMv || killerHit ||
+                nearOwnDen(side, m.first) || nearOwnDen(side, m.second)
             val sc = if (win || !hasAnyPiece(nb, -side)) MATE - (ply + 1)
-            else -negamax(nb, -side, depth - 1, ply + 1, -beta, -alpha)
-            if (sc > bestScore) { bestScore = sc; bestMv = enc(m.first, m.second) }
+            else if (depth >= 4 && ply >= 3 && moveIdx >= 5 && !tactical) {
+                // 保守 LMR：深层的靠后安静着法先减一层，若超过 alpha 再全深度重搜。
+                var v = -negamax(nb, -side, depth - 2, ply + 1, -alpha - 1, -alpha)
+                if (v > alpha) v = -negamax(nb, -side, depth - 1, ply + 1, -beta, -alpha)
+                v
+            } else {
+                -negamax(nb, -side, depth - 1, ply + 1, -beta, -alpha)
+            }
+            if (sc > bestScore) { bestScore = sc; bestMv = code }
             if (sc > alpha) alpha = sc
             if (alpha >= beta) {
                 cutoff = true
-                val si = if (side == 1) 1 else 0
-                val code = enc(m.first, m.second)
                 if (ply < 64) {
                     val k = killers[si][ply]
                     if (k[0] != code) { k[1] = k[0]; k[0] = code }
@@ -348,6 +376,8 @@ object JungleAi {
             // 推进：红方向上（row 减小），黑方向下（row 增大）。
             val adv = if (s == -1) r else (ROWS - 1 - r)
             v += adv * (1 + rk / 2)
+            // 静态机动性：中心与可跳河/可入水的棋子更灵活，狮虎加权。
+            v += MOB[rk][i] * (if (rk == 6 || rk == 7) 2 else 1)
             if (rk == 1 && isWater(r, c)) v += 14
             // 陷阱归属：己方棋子踩在对方陷阱里极危险；对方踩在己方陷阱里随时可被白吃。
             if (isTrap(r, c)) {
@@ -358,10 +388,11 @@ object JungleAi {
             val enemyDen = if (s == -1) RED_DEN else BLACK_DEN
             val distDen = kotlin.math.abs(r - enemyDen / COLS) + kotlin.math.abs(c - enemyDen % COLS)
             v += (8 - distDen).coerceAtLeast(0) * (if (rk >= 6) 5 else 3)
-            // 守家：靠近己方兽穴的棋子（尤其狮虎豹鼠）有防守价值。
+            if (distDen == 1) v += if (rk >= 5) 18 else 8
+            // 守家：贴住己方兽穴的棋子价值更高，次近一圈只给小加成。
             val ownDen = if (s == -1) BLACK_DEN else RED_DEN
             val ownDist = kotlin.math.abs(r - ownDen / COLS) + kotlin.math.abs(c - ownDen % COLS)
-            if (ownDist <= 2) v += 8
+            if (ownDist == 1) v += 16 + rk * 2 else if (ownDist == 2) v += 6
             if (s == side) own += v else opp += v
         }
         var score = own - opp
@@ -377,7 +408,11 @@ object JungleAi {
             }
             for (i in 0 until N) {
                 if (owner(board[i]) != side || minAtt[i] == Int.MAX_VALUE) continue
-                val loss = VALUES[rank(board[i])] - minAtt[i]
+                val r = i / COLS; val c = i % COLS
+                val inEnemyTrap = isTrap(r, c) && trapOwner(r, c) != side
+                val victim = VALUES[rank(board[i])]
+                // 站在对方陷阱里的棋子防守被清零，几乎等于白送，不能按“换子”低估损失。
+                val loss = if (inEnemyTrap) victim else victim - minAtt[i]
                 if (loss > 0) score -= loss * 3 / 4
             }
         }

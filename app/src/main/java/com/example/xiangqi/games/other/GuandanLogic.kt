@@ -207,8 +207,117 @@ object GuandanAi {
         }
     }
 
+    private fun removeCards(hand: List<GdCard>, used: List<GdCard>): List<GdCard> {
+        val ids = used.mapTo(HashSet(used.size)) { it.id }
+        return hand.filter { it.id !in ids }
+    }
+
+    /** 估算把一手牌拆成若干合法牌型最少还要几手；带缓存与节点的有限回溯，比单路径贪心更准。 */
+    private class TurnEstimator {
+        private val memo = HashMap<String, Int>()
+        private val candMemo = HashMap<String, List<GdPattern>>()
+        private var work = 0
+        private val workLimit = 800
+
+        private fun keyOf(hand: List<GdCard>): String =
+            hand.map { it.id }.sorted().joinToString(",")
+
+        fun estimate(hand: List<GdCard>): Int {
+            if (hand.isEmpty()) return 0
+            val key = keyOf(hand)
+            memo[key]?.let { return it }
+            if (GdRules.evaluate(hand) != null) {
+                memo[key] = 1
+                return 1
+            }
+            // 节点预算用尽时退回可靠的贪心上界，保证速度且绝不返回非法下界
+            if (work >= workLimit) {
+                val g = greedy(hand, HashMap())
+                memo[key] = g
+                return g
+            }
+            work++
+            val cands = candMemo.getOrPut(key) { candidates(hand) }
+            val patterns = cands.filter { it.size in 2 until hand.size }
+                .sortedWith(
+                    compareByDescending<GdPattern> { it.size }
+                        .thenBy { if (it.isBomb) 1 else 0 }
+                        .thenBy { it.mainValue }
+                )
+            var best = hand.size // 全部单张走，一定是合法上界
+            val branch = when {
+                hand.size <= 6 -> 14
+                hand.size <= 12 -> 12
+                hand.size <= 18 -> 10
+                else -> 8
+            }
+            var tried = 0
+            for (p in patterns) {
+                val sub = 1 + estimate(removeCards(hand, p.cards))
+                if (sub < best) best = sub
+                tried++
+                if (best <= 2) break
+                if (tried >= branch) break
+            }
+            memo[key] = best
+            return best
+        }
+
+        /** 旧的单路径贪心：作为节点预算耗尽时的快速回退上界。 */
+        private fun greedy(hand: List<GdCard>, cache: MutableMap<String, Int>): Int {
+            if (hand.isEmpty()) return 0
+            val key = keyOf(hand)
+            cache[key]?.let { return it }
+            if (GdRules.evaluate(hand) != null) {
+                cache[key] = 1
+                return 1
+            }
+            val cands = candidates(hand)
+            var chosen: GdPattern? = null
+            var bestScore = Double.NEGATIVE_INFINITY
+            for (p in cands) {
+                if (p.size == hand.size) {
+                    cache[key] = 1
+                    return 1
+                }
+                var sc = p.size * 10.0 - p.mainValue * 0.02
+                if (p.isBomb) sc -= 3.0
+                if (sc > bestScore) {
+                    bestScore = sc
+                    chosen = p
+                }
+            }
+            val result = if (chosen == null) hand.size
+            else 1 + greedy(removeCards(hand, chosen.cards), cache)
+            cache[key] = result
+            return result
+        }
+    }
+
+    /** 潜在炸弹数（四张同点/四王），用来衡量一手棋有没有拆散炸弹。 */
+    private fun potentialBombs(hand: List<GdCard>): Int {
+        var n = hand.groupBy { it.value }.count { it.value.size >= 4 }
+        if (hand.count { it.isJoker } >= 4) n++
+        return n
+    }
+
+    private fun opponentMinLeft(handSizes: IntArray?, seat: Int): Int {
+        if (handSizes == null) return 27
+        var min = 27
+        for (s in 0 until 4) {
+            if (s == seat || GdRules.teamOf(s) == GdRules.teamOf(seat)) continue
+            val left = handSizes.getOrNull(s) ?: continue
+            if (left > 0 && left < min) min = left
+        }
+        return min
+    }
+
     /**
-     * 决策：null 表示不要（过牌）。不压队友；领牌先出最小非炸弹；跟牌用最小能压过的非炸弹，尽量留炸弹。
+     * 决策：null 表示不要（过牌）。
+     * 保留“不压队友、能一手走完直接走”的原则；在此基础上：
+     *  - 用“剩余手数”评估一手棋，避免为了压一张小牌拆散对子/顺子/炸弹；
+     *  - 领牌兼顾下家威胁：对手只剩 1 张时用组合牌封锁，队友只剩 1 张且轮到队友时喂最低单张；
+     *  - 跟牌时若下家对手只剩 1 张，优先用炸弹保证其无法接牌；炸弹只在关键局面使用。
      */
     fun decide(
         hand: List<GdCard>, current: GdPattern?, currentSeat: Int, seat: Int,
@@ -226,28 +335,76 @@ object GuandanAi {
         // 能一次走完直接走（不论领牌还是跟牌）
         val finish = valid.filter { it.size == hand.size }
         if (finish.isNotEmpty()) return finish.minByOrNull { it.bombPower * 1000 + it.mainValue }
+
+        val estimator = TurnEstimator()
+        val oppLeft = opponentMinLeft(handSizes, seat)
+        val nextSeat = (seat + 1) % 4
+        val nextIsOpp = nextSeat != seat && GdRules.teamOf(nextSeat) != GdRules.teamOf(seat)
+        val nextOppOne = nextIsOpp && handSizes?.getOrNull(nextSeat) == 1
+        val partnerOne = handSizes?.getOrNull(GdRules.partnerOf(seat)) == 1
+        val bombs = valid.filter { it.isBomb }.sortedBy { it.bombPower }
+
         if (current == null) {
             val nonBomb = valid.filter { !it.isBomb }
             val pool = if (nonBomb.isNotEmpty()) nonBomb else valid
-            return pool.sortedWith(compareBy<GdPattern> { it.mainValue }.thenByDescending { it.size }).first()
+            var best = pool[0]
+            var bestScore = Double.NEGATIVE_INFINITY
+            val bombsBefore = potentialBombs(hand)
+            for (p in pool) {
+                val rest = removeCards(hand, p.cards)
+                var sc = -estimator.estimate(rest) * 1000.0 - rest.size * 3.0
+                sc -= p.mainValue * 1.4
+                if (p.isBomb) sc -= 260.0 + p.bombPower * 0.04
+                else {
+                    val broke = bombsBefore - potentialBombs(rest)
+                    if (broke > 0) sc -= 180.0 * broke
+                }
+                if (partnerOne && p.type == GdType.SINGLE) {
+                    // 队友只剩一张时，领牌尽量出小数单张，给队友留出接牌走掉的机会。
+                    sc += 140.0 - p.mainValue * 9.0
+                } else if (oppLeft == 1) {
+                    if (p.type != GdType.SINGLE) sc += 360.0
+                    else sc += -60.0 + p.mainValue * 6.0
+                } else if (oppLeft == 2) {
+                    // 对手只剩两张时尽量用组合牌封锁，单张则出偏大的逼其拆牌/接不上。
+                    if (p.type != GdType.SINGLE) sc += 90.0
+                    else sc += p.mainValue * 2.2
+                }
+                if (sc > bestScore) { bestScore = sc; best = p }
+            }
+            return best
         }
-        val nonBomb = valid.filter { !it.isBomb }.sortedWith(compareBy<GdPattern> { it.mainValue }.thenBy { it.size })
+
+        // 跟牌：如果下家对手只剩一张，而手里有炸弹，优先用最小炸弹锁死这一轮（单张无法压炸弹）。
+        if (nextOppOne && bombs.isNotEmpty()) return bombs.first()
+
+        val nonBomb = valid.filter { !it.isBomb }
         if (nonBomb.isNotEmpty()) {
-            // 对手只剩 1 张时，跟牌尽量出大牌顶住，别让对手顺手走掉
-            val oppLeft = handSizes?.let { sizes ->
-                (0 until 4).filter { it != seat && GdRules.teamOf(it) != GdRules.teamOf(seat) }
-                    .map { sizes[it] }.filter { it > 0 }.minOrNull()
-            } ?: 27
-            return if (oppLeft == 1) nonBomb.maxByOrNull { it.mainValue } ?: nonBomb.first() else nonBomb.first()
+            // 对手只剩一张且当前是单张：尽量出大单张顶住，别让对手顺势走掉。
+            if (oppLeft == 1 && current.type == GdType.SINGLE) {
+                val singles = nonBomb.filter { it.type == GdType.SINGLE }
+                if (singles.isNotEmpty()) return singles.maxByOrNull { it.mainValue }
+            }
+            var best = nonBomb[0]
+            var bestScore = Double.NEGATIVE_INFINITY
+            val bombsBefore = potentialBombs(hand)
+            for (p in nonBomb) {
+                val rest = removeCards(hand, p.cards)
+                val turnsAfter = estimator.estimate(rest)
+                var sc = -turnsAfter * 1000.0 - rest.size * 3.0 - p.mainValue * 1.5
+                val broke = bombsBefore - potentialBombs(rest)
+                if (broke > 0) sc -= 180.0 * broke
+                if (turnsAfter <= 1) sc += 45.0
+                if (oppLeft <= 2) sc += p.mainValue * 2.0
+                if (sc > bestScore) { bestScore = sc; best = p }
+            }
+            return best
         }
-        // 只剩炸弹可压：当前就是炸弹必须压；否则对手快走完/自己炸弹能脱手时才用
-        val bombs = valid.sortedBy { it.bombPower }
+
+        // 只剩炸弹可压：当前就是炸弹时必须压；否则只在对手快走完/自己马上能脱手/能封住下家时使用。
         val bomb = bombs.firstOrNull() ?: return null
         val curIsBomb = current.isBomb
-        val oppLeft = handSizes?.let { sizes ->
-            (0 until 4).filter { it != seat && GdRules.teamOf(it) != GdRules.teamOf(seat) && sizes[it] > 0 }
-                .minOfOrNull { sizes[it] }
-        } ?: handSizes?.getOrNull(currentSeat) ?: 27
-        return if (curIsBomb || oppLeft <= 6) bomb else null
+        val turnsAfterBomb = estimator.estimate(removeCards(hand, bomb.cards))
+        return if (curIsBomb || nextOppOne || oppLeft <= 3 || turnsAfterBomb <= 1) bomb else null
     }
 }

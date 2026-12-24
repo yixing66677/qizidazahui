@@ -19,6 +19,8 @@ import androidx.appcompat.widget.PopupMenu
 
 /** 菜单动作枚举。 */
 enum class MenuAction { FLIP, LOAD, SAVE, SETUP, RECORD, SYSTEM, ABOUT, EXIT }
+/** 联机模式精简菜单：反转棋盘、查看棋谱、系统设置、软件信息、投降、聊天、退出程序。 */
+enum class OnlineMenuAction { FLIP, RECORD, SYSTEM, ABOUT, SURRENDER, CHAT, EXIT }
 
 /**
  * 选项行数据。
@@ -75,7 +77,7 @@ class DialogManager(
     }
 
     /** 栈顶是否为菜单面板（用于【菜单】按钮 toggle 关闭）。 */
-    fun topIsMenu(): Boolean = stack.isNotEmpty() && stack.last().tag == "menu"
+    fun topIsMenu(): Boolean = stack.isNotEmpty() && (stack.last().tag == "menu" || stack.last().tag == "online_menu")
 
     /**
      * 【返回】逻辑：关闭最上层面板；若无面板则返回 false。
@@ -161,6 +163,7 @@ class DialogManager(
     fun showOptionPanel(
         title: String,
         rows: List<OptionRow>,
+        maxContentHeightPx: Int = 0,
         onConfirm: (List<OptionRow>) -> Unit
     ) {
         val content = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
@@ -222,7 +225,40 @@ class DialogManager(
         footer.addView(ok)
         footer.addView(cancel)
 
-        push(card("⚙", title, content, footer))
+        // 横屏等高度有限的场景可给内容区加最大高度并允许滚动，避免底部确定/取消被挤出屏幕。
+        val panelContent: LinearLayout = if (maxContentHeightPx > 0) {
+            LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                val scroll = object : ScrollView(context) {
+                    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                        val available = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED) {
+                            maxContentHeightPx
+                        } else {
+                            minOf(maxContentHeightPx, MeasureSpec.getSize(heightMeasureSpec))
+                        }
+                        val bounded = MeasureSpec.makeMeasureSpec(available, MeasureSpec.AT_MOST)
+                        super.onMeasure(widthMeasureSpec, bounded)
+                    }
+                }
+                scroll.addView(
+                    content,
+                    FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.WRAP_CONTENT
+                    )
+                )
+                addView(
+                    scroll,
+                    LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    )
+                )
+            }
+        } else {
+            content
+        }
+        push(card("⚙", title, panelContent, footer))
     }
 
     /** 行当前显示文本。 */
@@ -512,6 +548,59 @@ class DialogManager(
         }
 
         push(card("☰", context.getString(R.string.btn_menu), content, null), "menu")
+    }
+
+    /** 联机模式菜单：只保留需求中的 7 项。 */
+    fun showOnlineMenuPanel(onAction: (OnlineMenuAction) -> Unit) {
+        val items = listOf(
+            Triple(OnlineMenuAction.FLIP, "🔄", context.getString(R.string.menu_flip)),
+            Triple(OnlineMenuAction.RECORD, "🔍", context.getString(R.string.menu_record)),
+            Triple(OnlineMenuAction.SYSTEM, "🛠️", context.getString(R.string.menu_sys)),
+            Triple(OnlineMenuAction.ABOUT, "ℹ️", context.getString(R.string.menu_about)),
+            Triple(OnlineMenuAction.SURRENDER, "🏳️", "投降"),
+            Triple(OnlineMenuAction.CHAT, "💬", "聊天"),
+            Triple(OnlineMenuAction.EXIT, "❌", context.getString(R.string.menu_exit))
+        )
+        val content = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        for (rowItems in items.chunked(4)) {
+            val line = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+            for ((action, icon, label) in rowItems) {
+                val cell = LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER
+                    setPadding(dp(6f), dp(10f), dp(6f), dp(10f))
+                    isClickable = true
+                    isFocusable = true
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                    setOnClickListener {
+                        closePanelFor(content)
+                        onAction(action)
+                    }
+                }
+                val iconView = TextView(context).apply {
+                    text = icon
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 34f)
+                    gravity = Gravity.CENTER
+                }
+                val labelView = TextView(context).apply {
+                    text = label
+                    setTextColor(Color.WHITE)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+                    gravity = Gravity.CENTER
+                    setPadding(0, dp(4f), 0, 0)
+                }
+                cell.addView(iconView)
+                cell.addView(labelView)
+                line.addView(cell)
+            }
+            repeat(4 - rowItems.size) {
+                line.addView(View(context).apply {
+                    layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
+                })
+            }
+            content.addView(line)
+        }
+        push(card("☰", "联机菜单", content, null), "online_menu")
     }
 
     /** 文本信息面板（软件信息 / 系统设置 / 查看棋谱）。 */

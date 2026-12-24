@@ -53,6 +53,19 @@ object DDZRules {
         if (cards.isEmpty()) return null
         val counts = IntArray(18)
         for (c in cards) if (c !in 3..17) return null else counts[c]++
+        // 按玩法校验单种牌的最大张数，避免“两张一样的王”等非法输入被当成对子/炸弹。
+        for (r in 3..17) {
+            val maxCopies = when (mode) {
+                DDZMode.CLASSIC -> if (r >= 16) 1 else 4
+                DDZMode.TWO_PLAYER -> when {
+                    r in 3..4 -> 0
+                    r >= 16 -> 1
+                    else -> 4
+                }
+                DDZMode.FOUR_PLAYER -> if (r >= 16) 2 else 8
+            }
+            if (counts[r] > maxCopies) return null
+        }
         val n = cards.size
         val keys = (3..17).filter { counts[it] > 0 }
         if (mode == DDZMode.FOUR_PLAYER) return analyzeFour(cards, counts, keys, n)
@@ -335,7 +348,7 @@ class DouDiZhuGame {
     }
 
     fun aiCalls(seat: Int): Boolean {
-        val s = DDZBot.strength(hands[seat])
+        val s = DDZBot.strength(hands[seat], mode)
         return when (mode) {
             DDZMode.CLASSIC -> when (seat) {
                 1 -> s >= 14

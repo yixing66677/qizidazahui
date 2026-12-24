@@ -11,7 +11,9 @@ import android.view.MotionEvent
 import android.view.View
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.example.xiangqi.i18n.I18n
 import com.example.xiangqi.i18n.Toast
+import com.example.xiangqi.R
 import androidx.appcompat.app.AppCompatActivity
 import com.example.xiangqi.core.GameStore
 
@@ -25,13 +27,16 @@ class TetrisActivity : AppCompatActivity() {
     private lateinit var view: TetrisView
     private lateinit var tvStats: TextView
     private lateinit var btnPause: TextView
+    private lateinit var btnHint: TextView
+    private lateinit var btnHold: TextView
+    private var holdHighlighted = false
+    private lateinit var hintBubble: PopularUi.TopHintBubble
 
     private fun dp(v: Int): Int = PopularUi.dp(this, v)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val root = PopularUi.root(this)
-        PopularUi.applyInsets(this, root)
         root.setBackgroundColor(Color.parseColor("#0E1524"))
 
         tvStats = TextView(this).apply {
@@ -70,14 +75,41 @@ class TetrisActivity : AppCompatActivity() {
         val row2 = PopularUi.row(this)
         row2.addView(repeatButton("↓ 软降") { view.softDrop() })
         row2.addView(PopularUi.button(this, "⤓ 直落", 16f) { view.hardDrop() })
-        row2.addView(PopularUi.button(this, "暂存", 16f) { view.hold() })
+        btnHold = PopularUi.button(this, "暂存", 16f) { view.hold() }
+        row2.addView(btnHold)
         root.addView(row2)
 
-        // 第 3 行：提示 / 暂停继续 / 重开
+        // 第 3 行：提示（点击提示，长按 0.75 秒切换 AI 自动操作） / 暂停继续 / 重开
         val row3 = PopularUi.row(this)
-        row3.addView(PopularUi.button(this, "提示", 16f) {
-            Toast.makeText(this, view.hint(), Toast.LENGTH_LONG).show()
-        })
+        btnHint = PopularUi.button(this, "提示", 16f) {}
+        PopularUi.bindTapAndLongPress(
+            btnHint,
+            onClick = {
+                if (view.autoPlay) view.stopAutoPlay()
+                val msg = view.toggleHint()
+                if (view.isHintActive()) {
+                    if (msg != null) hintBubble.showSticky(msg)
+                } else {
+                    if (msg != null) hintBubble.show(msg, 3500L) else hintBubble.hide()
+                }
+            },
+            onLongClick = {
+                when {
+                    view.gameOver -> hintBubble.show("游戏已结束，点「重开」再来一局", 3500L)
+                    view.paused -> hintBubble.show("游戏已暂停，点「继续」后再使用自动操作", 3500L)
+                    view.autoPlay -> {
+                        view.stopAutoPlay()
+                        hintBubble.show("AI 自动操作已关闭", 2800L)
+                    }
+                    view.startAutoPlay() -> {
+                        hintBubble.hide()
+                        hintBubble.show("AI 自动操作已开启，再次长按 0.75 秒可关闭", 3200L)
+                    }
+                    else -> hintBubble.show("当前局面无法开启自动操作", 3200L)
+                }
+            }
+        )
+        row3.addView(btnHint)
         btnPause = PopularUi.button(this, "暂停", 16f) { view.togglePause() }
         row3.addView(btnPause)
         row3.addView(PopularUi.button(this, "重开", 16f) {
@@ -87,7 +119,30 @@ class TetrisActivity : AppCompatActivity() {
         })
         root.addView(row3)
 
-        setContentView(root)
+        hintBubble = PopularUi.installWithTopHint(this, root)
+        view.onAutoChanged = { on ->
+            if (::btnHint.isInitialized) {
+                btnHint.text = when {
+                    on -> "自动中"
+                    view.isHintActive() -> "取消提示"
+                    else -> "提示"
+                }
+            }
+        }
+        view.onHintChanged = { text ->
+            if (::btnHint.isInitialized) {
+                btnHint.text = when {
+                    view.autoPlay -> "自动中"
+                    text != null -> "取消提示"
+                    else -> "提示"
+                }
+            }
+            updateHoldHighlight()
+            if (::hintBubble.isInitialized) {
+                if (text != null) hintBubble.showSticky(text)
+                else if (!view.autoPlay) hintBubble.hide()
+            }
+        }
         view.onStatsChanged = {
             updateStats()
             persist()
@@ -105,6 +160,24 @@ class TetrisActivity : AppCompatActivity() {
         tvStats.text = "得分 ${view.score}   最高 ${view.bestScore}\n" +
             "等级 ${view.level}   消行 ${view.lines}   连击 ${view.combo}"
         if (::btnPause.isInitialized) btnPause.text = if (view.paused) "继续" else "暂停"
+        updateHoldHighlight()
+    }
+
+    /** AI 提示建议先暂存时，把「暂存」按钮变黄，避免玩家只盯着棋盘忽略顶部文字。 */
+    private fun updateHoldHighlight() {
+        if (!::btnHold.isInitialized || !::view.isInitialized) return
+        val suggest = view.isHintRecommendingHold()
+        if (suggest == holdHighlighted) return
+        holdHighlighted = suggest
+        if (suggest) {
+            btnHold.setBackgroundResource(R.drawable.btn_action_yellow)
+            btnHold.setTextColor(Color.parseColor("#3B2A00"))
+            btnHold.contentDescription = I18n.tr(this, "暂存，AI 建议先暂存")
+        } else {
+            btnHold.setBackgroundResource(R.drawable.btn_action)
+            btnHold.setTextColor(Color.WHITE)
+            btnHold.contentDescription = I18n.tr(this, "暂存")
+        }
     }
 
     /** 长按连发按钮：按下立即执行一次，250ms 后每 70ms 重复。 */
@@ -140,4 +213,8 @@ class TetrisActivity : AppCompatActivity() {
 
     override fun onResume() { super.onResume(); view.resume() }
     override fun onPause() { persist(); super.onPause(); view.pause() }
+    override fun onDestroy() {
+        if (::hintBubble.isInitialized) hintBubble.release()
+        super.onDestroy()
+    }
 }

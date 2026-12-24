@@ -3,14 +3,14 @@ package com.example.xiangqi.games.connect6
 /**
  * 六子棋内置 AI（不依赖外部进程）。
  *
- * 六子棋每回合下两子，真正的胜负手不是单点贪心，而是“这一对子落完能不能直接连六 /
- * 能不能挡住对手下一回合两子连六 / 能不能造出对手两子堵不完的多重威胁”。
- * 本轮重写为组合战术搜索：
- *  1. 单子立即成六 → 直接赢；对手单子成六点 → 两子全堵（多个则堵最优的两个）；
- *  2. 枚举高价值候选点两两组合（含双方 4 子 + 2 空的必争点），逐对模拟；
- *  3. 落完两子若已连六直接返回；否则统计己方成六点、4+2 杀窗，并检查对手是否还留有
- *     下一回合“两子连六”的窗口；综合全盘六格窗口棋型评分选最优组合；
- *  4. 全盘评估预计算全部 6 格线窗口，比旧版单点评分更能识别跨回合的潜在杀棋。
+ * 六子棋每回合下两子，真正的胜负手不是单点贪心，而是“这一对子落完会不会直接连六 /
+ * 会不会给对手留下下一回合直接连六或 4+2 必杀 / 能不能造出对手两子堵不完的多重威胁”。
+ * 本版组合战术搜索：
+ *  1. 单子立即成六 → 直接赢；对手单子成六点 → 优先封堵；
+ *  2. 用一次全盘 6 格窗口扫描同时得到棋型分、成六点、4+2 杀窗；
+ *  3. 枚举候选点两两组合，若对手下一回合有直接成六点或 4+2 窗（两子必杀）则标记为必败，
+ *     只要存在安全组合就绝不选必败组合；
+ *  4. 己方 3 个以上独立成六点判定为对手两子封不完的强制胜势，1~2 个成六点与 4+2 窗作为次级威胁。
  */
 object Connect6Ai {
 
@@ -40,6 +40,75 @@ object Connect6Ai {
     }
 
     private val LINE_WEIGHT = longArrayOf(0L, ONE, TWO, THREE, FOUR, FIVE, WIN / 2)
+
+    private class ScanResult(
+        val eval: Long,
+        val myWins: Int,
+        val oppWins: Int,
+        val myF42: Int,
+        val oppF42: Int
+    )
+
+    /** 可复用的窗口扫描器：用时间戳去重成六点，避免每对候选都重新扫描一遍棋盘。 */
+    private class BoardScanner {
+        private var stamp = 0
+        private val myMarks = IntArray(SIZE * SIZE)
+        private val oppMarks = IntArray(SIZE * SIZE)
+
+        fun scan(
+            board: Array<CharArray>,
+            side: Char,
+            opp: Char,
+            myWinCap: Int,
+            oppWinCap: Int,
+            myF42Cap: Int,
+            oppF42Cap: Int
+        ): ScanResult {
+            stamp++
+            var myWins = 0
+            var oppWins = 0
+            var myF42 = 0
+            var oppF42 = 0
+            var eval = 0L
+            for (w in WINDOWS) {
+                var my = 0
+                var his = 0
+                var empty = -1
+                var emptyCount = 0
+                for (idx in w) {
+                    val ch = board[idx / SIZE][idx % SIZE]
+                    when (ch) {
+                        side -> my++
+                        opp -> his++
+                        else -> {
+                            empty = idx
+                            emptyCount++
+                        }
+                    }
+                }
+                if (his == 0 && my > 0) eval += LINE_WEIGHT[my]
+                else if (my == 0 && his > 0) eval -= LINE_WEIGHT[his] * 115L / 100L
+
+                if (my == 5 && his == 0 && emptyCount == 1) {
+                    if (myWins < myWinCap && myMarks[empty] != stamp) {
+                        myMarks[empty] = stamp
+                        myWins++
+                    }
+                } else if (his == 5 && my == 0 && emptyCount == 1) {
+                    if (oppWins < oppWinCap && oppMarks[empty] != stamp) {
+                        oppMarks[empty] = stamp
+                        oppWins++
+                    }
+                }
+                if (my == 4 && his == 0 && emptyCount == 2) {
+                    if (myF42 < myF42Cap) myF42++
+                } else if (his == 4 && my == 0 && emptyCount == 2) {
+                    if (oppF42 < oppF42Cap) oppF42++
+                }
+            }
+            return ScanResult(eval, myWins, oppWins, myF42, oppF42)
+        }
+    }
 
     /**
      * 返回本回合应下的 1~2 手（按顺序）。board 为 CharArray，'X' 黑、'O' 白、' ' 空。
@@ -73,13 +142,13 @@ object Connect6Ai {
             if (oppWins.size >= 2) return oppWins.take(2)
             val block = oppWins.first()
             work[block.first][block.second] = side
-            val second = chooseBestSingle(work, side, opp) ?: firstEmpty(work)
+            val second = chooseBestSingle(work, side, opp, leftAfterFirst = 1) ?: firstEmpty(work)
             return if (second != null) listOf(block, second) else listOf(block)
         }
 
         // 3. 黑棋首手或只剩一手：单点搜索；正常两子回合：组合战术搜索。
         if (left == 1) {
-            val one = chooseBestSingle(work, side, opp) ?: firstEmpty(work) ?: return emptyList()
+            val one = chooseBestSingle(work, side, opp, leftAfterFirst = 0) ?: firstEmpty(work) ?: return emptyList()
             return listOf(one)
         }
         val pair = chooseBestPair(work, side, opp) ?: run {
@@ -96,55 +165,79 @@ object Connect6Ai {
         bestMoves(board, side, remaining).firstOrNull()
 
     /**
-     * 单子选择（首手 / 封堵后只剩一子 / 兼容接口）：对前 20 个候选模拟落子，
-     * 检查己方下一回合成六潜力与是否给对手留下两子杀窗。
+     * 单子选择（首手 / 封堵后只剩一子 / 兼容接口）：优先避免给对手留下下一回合必杀。
      */
-    private fun chooseBestSingle(board: Array<CharArray>, side: Char, opp: Char): Pair<Int, Int>? {
-        val cands = candidatePoints(board, side, opp, limit = 20, extra = null)
+    private fun chooseBestSingle(
+        board: Array<CharArray>,
+        side: Char,
+        opp: Char,
+        leftAfterFirst: Int
+    ): Pair<Int, Int>? {
+        val cands = candidatePoints(board, side, opp, limit = 22, extra = null)
         if (cands.isEmpty()) return firstEmpty(board)
+        val scanner = BoardScanner()
         var best = cands.first().first
-        var bestScore = Long.MIN_VALUE
+        var bestSafeScore = Long.MIN_VALUE
+        var fallback = cands.first().first
+        var fallbackScore = Long.MIN_VALUE
+
         for ((p, base) in cands) {
+            if (board[p.first][p.second] != Connect6GameManager.EMPTY) continue
             board[p.first][p.second] = side
-            val myWins = countWinningPoints(board, side, 2)
-            val myF42 = countFourTwoWindows(board, side, 2)
-            val oppF42 = countFourTwoWindows(board, opp, 0)
-            val oppWins = countWinningPoints(board, opp, 1)
-            var score = base * 2 + evaluate(board, side)
-            score += myWins * (FIVE * 2) + myF42 * (FIVE / 2)
-            if (oppWins > 0) score -= WIN / 2
-            if (oppF42 > 0) score -= WIN / 2
+            val r = scanner.scan(board, side, opp, 4, 1, 4, 1)
+            var score = base * 2 + r.eval
+            if (r.myWins >= 3) score += WIN * 3 / 4
+            else when (r.myWins) {
+                2 -> score += WIN / 5
+                1 -> score += FIVE / 2
+            }
+            score += r.myF42 * (FIVE / 5)
+            if (leftAfterFirst > 0) {
+                // 只下了一子时，剩余一子还会再补，因此这里评估的是“下一手落点”
+                score += base
+            }
+            val opponentImmediate = r.oppWins > 0 || r.oppF42 > 0
+            if (opponentImmediate) score -= WIN * 2
             board[p.first][p.second] = Connect6GameManager.EMPTY
-            if (score > bestScore) { bestScore = score; best = p }
+
+            if (score > fallbackScore) { fallbackScore = score; fallback = p }
+            if (!opponentImmediate && score > bestSafeScore) {
+                bestSafeScore = score
+                best = p
+            }
         }
-        return best
+        return if (bestSafeScore > Long.MIN_VALUE) best else fallback
     }
 
     /**
      * 两子组合搜索：候选点两两配对模拟。核心判定优先级：
-     *  落完直接连六 > 对手仍有下一回合两子连六窗口（必须避免）> 己方多重成六威胁 > 静态棋型。
+     *  落完直接连六 > 绝不给对手留下下一回合直接连六/4+2 必杀 > 己方 3+ 成六点强胜势 > 静态棋型。
      */
     private fun chooseBestPair(board: Array<CharArray>, side: Char, opp: Char): List<Pair<Int, Int>>? {
         // 必争点：双方 4 子 + 2 空的窗口，这些格子即使静态分不高也必须进入候选。
         val tactical = ArrayList<Pair<Int, Int>>()
         collectFourTwoCells(board, opp, tactical) // 对手下一回合能连六的窗口：必须拆
         collectFourTwoCells(board, side, tactical) // 己方正准备连六的窗口：可补
-        val cands = candidatePoints(board, side, opp, limit = 16, extra = tactical)
+        val cands = candidatePoints(board, side, opp, limit = 18, extra = tactical)
         if (cands.isEmpty()) return null
         if (cands.size == 1) {
             val a = cands.first().first
             board[a.first][a.second] = side
-            val second = chooseBestSingle(board, side, opp) ?: firstEmpty(board)
+            val second = chooseBestSingle(board, side, opp, 0) ?: firstEmpty(board)
             board[a.first][a.second] = Connect6GameManager.EMPTY
             return if (second != null && second != a) listOf(a, second) else listOf(a)
         }
 
-        var bestPair: List<Pair<Int, Int>>? = null
-        var bestScore = Long.MIN_VALUE
+        val scanner = BoardScanner()
+        var bestSafePair: List<Pair<Int, Int>>? = null
+        var bestSafeScore = Long.MIN_VALUE
+        var fallbackPair: List<Pair<Int, Int>>? = null
+        var fallbackScore = Long.MIN_VALUE
         val m = cands.size
         for (i in 0 until m) {
             val a = cands[i].first
             val ar = a.first; val ac = a.second
+            if (board[ar][ac] != Connect6GameManager.EMPTY) continue
             board[ar][ac] = side
             for (j in i + 1 until m) {
                 val b = cands[j].first
@@ -159,35 +252,33 @@ object Connect6Ai {
                     return listOf(a, b)
                 }
 
-                val myWins = countWinningPoints(board, side, 4)
-                val myF42 = countFourTwoWindows(board, side, 4)
-                val oppWins = countWinningPoints(board, opp, 2)
-                val oppF42 = countFourTwoWindows(board, opp, 3)
-
-                var score = evaluate(board, side)
-                score += (cands[i].second + cands[j].second) / 3
-                // 己方多威胁：对手只有两子，3 个以上独立威胁基本无解。
-                val threats = (myWins + myF42).coerceAtMost(4)
-                score += when (threats) {
-                    4 -> WIN * 3 / 4
-                    3 -> WIN / 2
-                    2 -> WIN / 6
-                    1 -> FIVE / 2
-                    else -> 0L
+                val r = scanner.scan(board, side, opp, 4, 1, 4, 1)
+                var score = r.eval + (cands[i].second + cands[j].second) / 3
+                if (r.myWins >= 3) score += WIN * 3 / 4
+                else when (r.myWins) {
+                    2 -> score += WIN / 6
+                    1 -> score += FIVE / 2
                 }
-                // 对手仍有立即成六点或“两子连六窗口”：下回合会被直接带走，重罚。
-                if (oppWins > 0) score -= WIN / 2 * oppWins
-                if (oppF42 > 0) score -= WIN * 2 / 5 * oppF42
+                score += r.myF42 * (FIVE / 8)
+
+                // 对手下一回合有单子成六点或 4+2 两子必杀 → 无论己方威胁多大，对手都会先赢。
+                val opponentImmediate = r.oppWins > 0 || r.oppF42 > 0
+                if (opponentImmediate) score -= WIN * 2
 
                 board[br][bc] = Connect6GameManager.EMPTY
-                if (score > bestScore) {
-                    bestScore = score
-                    bestPair = listOf(a, b)
+
+                if (score > fallbackScore) {
+                    fallbackScore = score
+                    fallbackPair = listOf(a, b)
+                }
+                if (!opponentImmediate && score > bestSafeScore) {
+                    bestSafeScore = score
+                    bestSafePair = listOf(a, b)
                 }
             }
             board[ar][ac] = Connect6GameManager.EMPTY
         }
-        return bestPair
+        return bestSafePair ?: fallbackPair
     }
 
     /** 收集候选点：静态进攻+防守前 limit 名，再合并 tactical 必争点。 */
@@ -217,7 +308,7 @@ object Connect6Ai {
         out.addAll(cands.take(limit))
         if (extra != null) {
             for (p in extra) {
-                if (out.size >= limit + 10) break
+                if (out.size >= limit + 8) break
                 if (board[p.first][p.second] != Connect6GameManager.EMPTY) continue
                 val key = p.first * SIZE + p.second
                 if (!seen.add(key)) continue
@@ -238,58 +329,28 @@ object Connect6Ai {
         return null
     }
 
+    /** 用全盘 6 格窗口找一步成六点（去重）。 */
     private fun winningPoints(board: Array<CharArray>, side: Char): List<Pair<Int, Int>> {
+        val marks = BooleanArray(SIZE * SIZE)
         val out = ArrayList<Pair<Int, Int>>()
-        for (r in 0 until SIZE) for (c in 0 until SIZE) {
-            if (board[r][c] != Connect6GameManager.EMPTY) continue
-            if (!hasNeighbor(board, r, c, 2)) continue
-            board[r][c] = side
-            val win = hasSixAt(board, r, c, side)
-            board[r][c] = Connect6GameManager.EMPTY
-            if (win) out.add(r to c)
+        for (w in WINDOWS) {
+            var own = 0
+            var other = 0
+            var empty = -1
+            var emptyCount = 0
+            for (idx in w) {
+                val ch = board[idx / SIZE][idx % SIZE]
+                if (ch == side) own++
+                else if (ch == Connect6GameManager.EMPTY) { empty = idx; emptyCount++ }
+                else other++
+            }
+            if (other == 0 && own == 5 && emptyCount == 1 && empty >= 0 && !marks[empty]) {
+                marks[empty] = true
+                out.add((empty / SIZE) to (empty % SIZE))
+            }
         }
         out.sortByDescending { pointScore(board, it.first, it.second, side) }
         return out
-    }
-
-    private fun countWinningPoints(board: Array<CharArray>, side: Char, cap: Int): Int {
-        var count = 0
-        for (r in 0 until SIZE) for (c in 0 until SIZE) {
-            if (board[r][c] != Connect6GameManager.EMPTY) continue
-            // 快速过滤：四邻域完全没有同色棋子不可能成六
-            if (!hasNeighborOf(board, r, c, side, 3)) continue
-            board[r][c] = side
-            val win = hasSixAt(board, r, c, side)
-            board[r][c] = Connect6GameManager.EMPTY
-            if (win) {
-                count++
-                if (cap > 0 && count >= cap) return count
-            }
-        }
-        return count
-    }
-
-    /** 统计“4 子 + 2 空”的 6 格窗口数量（下回合两子可直接连六）。cap<=0 表示不限。 */
-    private fun countFourTwoWindows(board: Array<CharArray>, side: Char, cap: Int): Int {
-        var count = 0
-        for (w in WINDOWS) {
-            var own = 0
-            var empty = 0
-            var blocked = false
-            for (idx in w) {
-                val ch = board[idx / SIZE][idx % SIZE]
-                when (ch) {
-                    side -> own++
-                    Connect6GameManager.EMPTY -> empty++
-                    else -> { blocked = true; break }
-                }
-            }
-            if (!blocked && own == 4 && empty == 2) {
-                count++
-                if (cap > 0 && count >= cap) return count
-            }
-        }
-        return count
     }
 
     private fun collectFourTwoCells(board: Array<CharArray>, side: Char, out: MutableList<Pair<Int, Int>>) {
@@ -324,15 +385,6 @@ object Connect6Ai {
         return false
     }
 
-    private fun hasNeighborOf(board: Array<CharArray>, r: Int, c: Int, side: Char, radius: Int): Boolean {
-        for (dr in -radius..radius) for (dc in -radius..radius) {
-            if (dr == 0 && dc == 0) continue
-            val rr = r + dr; val cc = c + dc
-            if (rr in 0 until SIZE && cc in 0 until SIZE && board[rr][cc] == side) return true
-        }
-        return false
-    }
-
     private fun hasSixAt(board: Array<CharArray>, r: Int, c: Int, side: Char): Boolean {
         for ((dr, dc) in DIRS) {
             var n = 1
@@ -343,23 +395,6 @@ object Connect6Ai {
             if (n >= 6) return true
         }
         return false
-    }
-
-    /** 全盘评估：预计算的 6 格连续窗口，己方无阻挡窗口加分、对方无阻挡窗口扣分。 */
-    private fun evaluate(board: Array<CharArray>, side: Char): Long {
-        val opp = if (side == Connect6GameManager.BLACK) Connect6GameManager.WHITE else Connect6GameManager.BLACK
-        var score = 0L
-        for (w in WINDOWS) {
-            var my = 0
-            var his = 0
-            for (idx in w) {
-                val ch = board[idx / SIZE][idx % SIZE]
-                if (ch == side) my++ else if (ch == opp) his++
-            }
-            if (his == 0 && my > 0) score += LINE_WEIGHT[my]
-            else if (my == 0 && his > 0) score -= LINE_WEIGHT[his] * 115 / 100
-        }
-        return score
     }
 
     /** 临时在 (r,c) 落 side，按 4 个方向、所有“覆盖落点的 6 格窗口”计算棋型分。 */

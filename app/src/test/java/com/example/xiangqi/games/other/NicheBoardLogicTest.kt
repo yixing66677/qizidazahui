@@ -50,11 +50,12 @@ class NicheBoardLogicTest {
         v[4 * 8 + 5] = false
         // 不放死路规则：底部封到只剩第 8 列
         val h2 = BooleanArray(64)
-        for (c in 0..5) h2[7 * 8 + c] = true
+        for (c in intArrayOf(0, 2, 4)) h2[7 * 8 + c] = true // 合法首尾相接：封住第 0~5 列，6~8 列仍通
         val p0 = QuoridorRules.initialPawns(); val w0 = QuoridorRules.initialWallsLeft()
         assertTrue(QuoridorRules.canPlaceWall(0, 7, 6, p0, h2, BooleanArray(64), w0, 1))
-        for (c in 0..6) h2[7 * 8 + c] = true
-        assertFalse(QuoridorRules.canPlaceWall(0, 7, 7, p0, h2, BooleanArray(64), w0, 1))
+        h2[7 * 8 + 6] = true // 再封 6~7 列，仅第 8 列可通行
+        assertFalse("与 wc4 相邻重叠的槽位应禁止", QuoridorRules.canPlaceWall(0, 7, 5, p0, h2, BooleanArray(64), w0, 1))
+        assertFalse("与 wc6 相邻重叠的槽位应禁止", QuoridorRules.canPlaceWall(0, 7, 7, p0, h2, BooleanArray(64), w0, 1))
         // 交叉冲突 & 重叠冲突
         val h3 = BooleanArray(64); val v3 = BooleanArray(64)
         assertTrue(QuoridorRules.canPlaceWall(0, 3, 3, p0, h3, v3, w0, 1))

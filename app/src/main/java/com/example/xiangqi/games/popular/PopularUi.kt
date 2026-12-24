@@ -4,14 +4,24 @@ import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
+import android.view.SoundEffectConstants
 import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.example.xiangqi.R
+import com.example.xiangqi.i18n.I18n
 
 /** 热门游戏公共 UI 小工具与目录。 */
 object PopularUi {
@@ -87,6 +97,70 @@ object PopularUi {
         setOnClickListener { onClick() }
     }
 
+    const val LONG_PRESS_MS = 750L
+
+    /** 点击触发 [onClick]，按住满 [longPressMs] 毫秒触发 [onLongClick]；长按触发后松手不再触发点击。 */
+    fun bindTapAndLongPress(
+        view: View,
+        longPressMs: Long = LONG_PRESS_MS,
+        onClick: () -> Unit,
+        onLongClick: () -> Unit
+    ) {
+        view.setOnClickListener { onClick() }
+        var longFired = false
+        var cancelled = false
+        lateinit var longTask: Runnable
+        longTask = Runnable {
+            if (!view.isPressed) return@Runnable
+            longFired = true
+            view.isPressed = false
+            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            onLongClick()
+        }
+        view.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {}
+            override fun onViewDetachedFromWindow(v: View) {
+                v.removeCallbacks(longTask)
+            }
+        })
+        view.setOnTouchListener { v, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    longFired = false
+                    cancelled = false
+                    v.isPressed = true
+                    v.removeCallbacks(longTask)
+                    v.postDelayed(longTask, longPressMs)
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (!longFired && v.isPressed &&
+                        (e.x < 0f || e.y < 0f || e.x > v.width || e.y > v.height)) {
+                        cancelled = true
+                        v.isPressed = false
+                        v.removeCallbacks(longTask)
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    v.removeCallbacks(longTask)
+                    v.isPressed = false
+                    if (!longFired && !cancelled) {
+                        v.playSoundEffect(SoundEffectConstants.CLICK)
+                        v.performClick()
+                    }
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    v.removeCallbacks(longTask)
+                    v.isPressed = false
+                    true
+                }
+                else -> true
+            }
+        }
+    }
+
     fun root(ctx: Context): LinearLayout = LinearLayout(ctx).apply {
         orientation = LinearLayout.VERTICAL
         background = ctx.getDrawable(R.drawable.bg_wood_root)
@@ -94,6 +168,110 @@ object PopularUi {
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.MATCH_PARENT
         )
+    }
+
+    /** 顶部提示气泡：悬浮在界面上方，避免底部 Toast 遮挡操作按钮。 */
+    class TopHintBubble internal constructor(
+        private val context: Context,
+        private val bubble: View,
+        private val message: TextView
+    ) {
+        private val handler = Handler(Looper.getMainLooper())
+        private val hideTask = Runnable { hide() }
+
+        fun show(text: CharSequence, durationMs: Long = 4000L) {
+            message.text = I18n.tr(context, text) ?: text
+            handler.removeCallbacks(hideTask)
+            bubble.animate().cancel()
+            bubble.alpha = 1f
+            bubble.visibility = View.VISIBLE
+            handler.postDelayed(hideTask, durationMs)
+        }
+
+        /** 一直显示，直到调用 [hide] 或再次 show/hide（用于长驻提示模式）。 */
+        fun showSticky(text: CharSequence) {
+            message.text = I18n.tr(context, text) ?: text
+            handler.removeCallbacks(hideTask)
+            bubble.animate().cancel()
+            bubble.alpha = 1f
+            bubble.visibility = View.VISIBLE
+        }
+
+        fun hide() {
+            handler.removeCallbacks(hideTask)
+            bubble.animate().cancel()
+            bubble.visibility = View.GONE
+            bubble.alpha = 1f
+        }
+
+        fun release() {
+            handler.removeCallbacksAndMessages(null)
+            bubble.animate().cancel()
+        }
+    }
+
+    /**
+     * 将页面内容包进带安全区适配的 FrameLayout，并在安全区顶部悬浮提示气泡。
+     * 气泡不改变棋盘/按钮布局尺寸，也不会压住底部操作按钮。
+     */
+    fun installWithTopHint(activity: AppCompatActivity, content: LinearLayout): TopHintBubble {
+        val hostBg = content.background?.constantState?.newDrawable()
+        val host = FrameLayout(activity).apply {
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            background = hostBg ?: content.background
+        }
+        applyInsets(activity, host)
+        if (hostBg != null) content.background = null
+        host.addView(content, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT
+        ))
+
+        val bubbleRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(activity, 12), dp(activity, 10), dp(activity, 14), dp(activity, 10))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#F7FFFFFF"))
+                cornerRadius = dp(activity, 22).toFloat()
+                setStroke(dp(activity, 1), Color.parseColor("#24000000"))
+            }
+            elevation = dp(activity, 8).toFloat()
+            isClickable = true
+        }
+        val icon = ImageView(activity).apply {
+            setImageDrawable(activity.applicationInfo.loadIcon(activity.packageManager))
+            layoutParams = LinearLayout.LayoutParams(dp(activity, 22), dp(activity, 22)).apply {
+                marginEnd = dp(activity, 8)
+            }
+        }
+        val message = TextView(activity).apply {
+            textSize = 14.5f
+            setTextColor(Color.parseColor("#172033"))
+            setTypeface(typeface, Typeface.BOLD)
+            gravity = Gravity.CENTER_VERTICAL
+            includeFontPadding = false
+            setLineSpacing(0f, 1.18f)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        bubbleRow.addView(icon)
+        bubbleRow.addView(message)
+        bubbleRow.visibility = View.GONE
+        host.addView(bubbleRow, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.TOP or Gravity.CENTER_HORIZONTAL
+        ).apply {
+            setMargins(0, dp(activity, 2), 0, 0)
+        })
+
+        val hint = TopHintBubble(activity, bubbleRow, message)
+        bubbleRow.setOnClickListener { hint.hide() }
+        activity.setContentView(host)
+        return hint
     }
 
     fun row(ctx: Context): LinearLayout = LinearLayout(ctx).apply {

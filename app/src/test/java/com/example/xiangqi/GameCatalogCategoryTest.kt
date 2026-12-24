@@ -17,7 +17,7 @@ class GameCatalogCategoryTest {
             "hive", "dots_boxes", "havannah", "pentago"
         )
         val movedIds = setOf(
-            "puzzle15", "sudoku", "guandan", "texas_holdem", "mastermind", "sokoban", "uno"
+            "rubik3d", "puzzle15", "sudoku", "guandan", "texas_holdem", "mastermind", "sokoban", "uno"
         )
 
         assertEquals(boardIds, GameCatalog.otherGames.map { it.id }.toSet())

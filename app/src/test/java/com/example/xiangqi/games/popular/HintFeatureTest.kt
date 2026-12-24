@@ -263,6 +263,54 @@ class HintFeatureTest {
         assertEquals(1, rec!!.dx); assertEquals(0, rec.dy)
     }
 
+    @Test fun snakePlanGoesStraightToAppleAheadWithoutJitter() {
+        val snake = listOf(6 to 12, 5 to 12, 4 to 12)
+        val food = 10 to 12
+        val path = SnakeHint.plan(18, 24, snake, 1, 0, food, 15)
+        // 苹果在同一行正前方且安全：应直接标出直线 4 格到苹果，而不是绕到上下/左右。
+        assertEquals(listOf(7 to 12, 8 to 12, 9 to 12, 10 to 12), path)
+
+        // 模拟走一步后重新规划，剩余路线应是原路线的后缀，不应改道抖动。
+        val afterStep = listOf(7 to 12, 6 to 12, 5 to 12)
+        val next = SnakeHint.plan(18, 24, afterStep, 1, 0, food, 15)
+        assertEquals(listOf(8 to 12, 9 to 12, 10 to 12), next)
+    }
+
+    @Test fun snakePlanShowsFifteenConsecutiveSafeCells() {
+        var snake = listOf(6 to 12, 5 to 12, 4 to 12)
+        var food = 17 to 0
+        var dirX = 1
+        var dirY = 0
+        val first = SnakeHint.plan(18, 24, snake, dirX, dirY, food, 15)
+        assertEquals("远离苹果时应一次展示 15 格", 15, first.size)
+        var path = first
+        // 连续跟着提示走 6 步，每一步重新规划，校验路线全部可执行且不会左右来回抖。
+        repeat(6) {
+            val head = snake.first()
+            var prev = head
+            for (cell in path) {
+                val stepX = cell.first - prev.first
+                val stepY = cell.second - prev.second
+                assertTrue("相邻两步必须只走一格：$prev -> $cell", kotlin.math.abs(stepX) + kotlin.math.abs(stepY) == 1)
+                assertFalse("不能反向", SnakeRules.isOpposite(dirX, dirY, stepX, stepY))
+                assertTrue("不能越界", cell.first in 0 until 18 && cell.second in 0 until 24)
+                assertFalse("不能撞到非尾蛇身", snake.dropLast(1).contains(cell))
+                prev = cell
+            }
+            val stepCell = path.first()
+            val sdx = stepCell.first - head.first
+            val sdy = stepCell.second - head.second
+            val eats = stepCell == food
+            snake = listOf(stepCell) + if (eats) snake else snake.dropLast(1)
+            dirX = sdx; dirY = sdy
+            if (eats) food = 0 to 0
+            path = SnakeHint.plan(18, 24, snake, dirX, dirY, food, 15)
+            assertTrue("提示路线不应为空", path.isNotEmpty())
+            assertTrue("提示最多 15 格", path.size <= 15)
+        }
+        assertEquals("接下来仍是 15 格指导", 15, path.size)
+    }
+
     // ---------------- 六子棋提示 ----------------
     @Test fun connect6HintSanitizesAndKeepsTwoStones() {
         val g = Connect6GameManager()

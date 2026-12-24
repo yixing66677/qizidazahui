@@ -30,28 +30,55 @@ class SnakeView @JvmOverloads constructor(context: Context, attrs: AttributeSet?
         private set
     var gameOver = false
         private set
+    var paused = false
+        private set
     var running = true
+    var autoPlay = false
+        private set
+    companion object {
+        /** 自动操作每批最多推进的步数，以及单批占用主线程的时间上限。 */
+        private const val AUTO_STEPS_PER_BURST = 24
+        private const val AUTO_STEP_DELAY_MS = 35L
+        private const val AUTO_BURST_BUDGET_MS = 8L
+        /** 提示开启后一次显示的后续指导格数。 */
+        private const val HINT_PATH_STEPS = 15
+    }
     var onScoreChanged: (() -> Unit)? = null
+    var onAutoChanged: ((Boolean) -> Unit)? = null
+    var onPausedChanged: ((Boolean) -> Unit)? = null
+    var onHintChanged: ((Boolean) -> Unit)? = null
 
     private val handler = Handler(Looper.getMainLooper())
     private val ticker = object : Runnable {
         override fun run() {
-            if (!running) return
-            tick()
-            // 游戏结束后停止计时循环，避免每 240ms 空转耗电
-            if (running && !gameOver) handler.postDelayed(this, 240L)
+            if (!running || paused) return
+            val autoBurst = autoPlay
+            val burst = if (autoBurst) AUTO_STEPS_PER_BURST else 1
+            // 低端机单步计算偏慢时，按时间片提前结束本批，保证长按退出/暂停和画面刷新不被卡住。
+            val deadlineNs = if (autoBurst) System.nanoTime() + AUTO_BURST_BUDGET_MS * 1_000_000L else 0L
+            for (i in 0 until burst) {
+                if (!running || paused || gameOver) break
+                if (autoBurst && !autoPlay) break
+                tick()
+                if (autoBurst && (!autoPlay || System.nanoTime() >= deadlineNs)) break
+            }
+            // 游戏结束或暂停后停止计时循环，避免空转耗电
+            if (running && !paused && !gameOver) handler.postDelayed(this, tickDelay())
         }
     }
     private var downX = 0f
     private var downY = 0f
-    private var hasHint = false
-    private var hintDx = 0
-    private var hintDy = 0
+    private var hintActive = false
+    private var hintPath: List<Pair<Int, Int>> = emptyList()
     private val hintFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#44FFB300"); style = Paint.Style.FILL
     }
     private val hintStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#FFFFB300"); style = Paint.Style.STROKE
+    }
+    private val hintNumPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#5D2A00"); textAlign = Paint.Align.CENTER
+        isFakeBoldText = true
     }
 
     private val bgDarkPaint = Paint().apply { color = Color.parseColor("#0D2317") }
@@ -88,20 +115,24 @@ class SnakeView @JvmOverloads constructor(context: Context, attrs: AttributeSet?
         reset()
     }
 
+    private fun tickDelay(): Long = if (autoPlay) AUTO_STEP_DELAY_MS else 240L
+
     private fun scheduleTick() {
         handler.removeCallbacks(ticker)
-        if (running && !gameOver) handler.postDelayed(ticker, 240L)
+        if (running && !paused && !gameOver) handler.postDelayed(ticker, tickDelay())
     }
 
     fun reset() {
+        stopAutoPlay()
         snake.clear()
         snake.add(6 to 12); snake.add(5 to 12); snake.add(4 to 12)
         dx = 1; dy = 0; nextDx = 1; nextDy = 0
-        score = 0; gameOver = false
-        hasHint = false
+        score = 0; gameOver = false; paused = false
+        setHintActive(false)
         placeFood()
         scheduleTick()
         onScoreChanged?.invoke()
+        onPausedChanged?.invoke(false)
         invalidate()
     }
 
@@ -109,7 +140,8 @@ class SnakeView @JvmOverloads constructor(context: Context, attrs: AttributeSet?
         val body = snake.joinToString(";") { "${it.first},${it.second}" }
         return listOf(
             body, dx.toString(), dy.toString(), nextDx.toString(), nextDy.toString(),
-            food.first.toString(), food.second.toString(), score.toString(), if (gameOver) "1" else "0"
+            food.first.toString(), food.second.toString(), score.toString(), if (gameOver) "1" else "0",
+            if (paused) "1" else "0"
         ).joinToString("|")
     }
 
@@ -134,15 +166,18 @@ class SnakeView @JvmOverloads constructor(context: Context, attrs: AttributeSet?
         if (sc < 0) return false
         snake.clear()
         snake.addAll(cells)
+        stopAutoPlay()
         dx = vals[0]; dy = vals[1]; nextDx = vals[2]; nextDy = vals[3]
         food = fx to fy
         score = sc
         gameOver = p[8] == "1"
-        hasHint = false
+        paused = p.getOrNull(9) == "1"
+        setHintActive(false)
         handler.removeCallbacks(ticker)
         running = true
-        if (!gameOver) scheduleTick()
+        if (!paused && !gameOver) scheduleTick()
         onScoreChanged?.invoke()
+        onPausedChanged?.invoke(paused)
         invalidate()
         return true
     }
@@ -150,44 +185,122 @@ class SnakeView @JvmOverloads constructor(context: Context, attrs: AttributeSet?
     fun resume() {
         if (!running) {
             running = true
-            scheduleTick()
+            if (!paused) scheduleTick()
         }
     }
 
     fun pause() {
+        stopAutoPlay()
         running = false
         handler.removeCallbacks(ticker)
     }
 
-    fun turn(ndx: Int, ndy: Int) {
+    /** 玩家主动暂停/继续：暂停时冻结移动与 AI 自动操作，并保留棋盘状态。 */
+    fun togglePause() {
         if (gameOver) return
+        stopAutoPlay()
+        paused = !paused
+        if (paused) handler.removeCallbacks(ticker) else scheduleTick()
+        onPausedChanged?.invoke(paused)
+        invalidate()
+    }
+
+    fun turn(ndx: Int, ndy: Int) {
+        if (gameOver || paused) return
+        if (autoPlay) stopAutoPlay()
         // 只拒绝与“当前实际行进方向”相反的转向，避免同一 tick 内连续按键把方向改回撞到身体
         if (SnakeRules.isOpposite(dx, dy, ndx, ndy)) return
         nextDx = ndx; nextDy = ndy
-        if (hasHint) { hasHint = false; invalidate() }
+        // 长驻提示不因手动转向而关闭；下一拍移动后会按新方向重新规划路线。
+        invalidate()
     }
 
-    private fun clearHint() {
-        if (hasHint) { hasHint = false; invalidate() }
+    /** 开启 AI 自动操作：每个 tick 由 AI 重新计算安全方向并控制蛇前进。 */
+    fun startAutoPlay(): Boolean {
+        if (gameOver || paused || !running) return false
+        val rec = SnakeHint.recommend(cols, rows, snake.toList(), dx, dy, food) ?: return false
+        autoPlay = true
+        setHintActive(false)
+        nextDx = rec.dx; nextDy = rec.dy
+        onAutoChanged?.invoke(true)
+        invalidate()
+        scheduleTick()
+        return true
+    }
+
+    fun stopAutoPlay() {
+        if (!autoPlay) return
+        autoPlay = false
+        onAutoChanged?.invoke(false)
+        invalidate()
+    }
+
+    fun toggleAutoPlay(): Boolean {
+        if (autoPlay) {
+            stopAutoPlay()
+            return false
+        }
+        return startAutoPlay()
+    }
+
+    fun isHintActive(): Boolean = hintActive
+
+    private fun setHintActive(active: Boolean) {
+        if (hintActive == active && (active || hintPath.isEmpty())) return
+        hintActive = active
+        if (!active) hintPath = emptyList()
+        onHintChanged?.invoke(active)
+        invalidate()
     }
 
     private fun inside(x: Int, y: Int): Boolean = x in 0 until cols && y in 0 until rows
 
-    /** 给出下一步推荐方向，并在棋盘上标出建议的下一格；不自动改变蛇的移动。 */
-    fun hint(): String {
+    private fun refreshHintPath() {
+        if (!hintActive) return
         if (gameOver) {
-            clearHint()
-            return "游戏已结束，点「重开」再来一局"
+            setHintActive(false)
+            return
         }
-        val rec = SnakeHint.recommend(cols, rows, snake.toList(), dx, dy, food)
-        if (rec == null) {
-            clearHint()
+        val path = SnakeHint.plan(cols, rows, snake.toList(), dx, dy, food, HINT_PATH_STEPS)
+        if (path.isEmpty()) {
+            setHintActive(false)
+        } else {
+            hintPath = path
+            invalidate()
+        }
+    }
+
+    private fun buildHintMessage(path: List<Pair<Int, Int>>): String {
+        val eats = path.isNotEmpty() && path.last() == food
+        return if (eats) {
+            "提示：沿黄色格子走 ${path.size} 步可吃到苹果，再点「取消提示」收起"
+        } else {
+            "提示：已标出接下来 ${path.size} 格安全路线，再点「取消提示」收起"
+        }
+    }
+
+    /**
+     * 点击提示按钮：未开启时计算并开启“长驻显示接下来最多 15 格路线”，已开启时再次点击关闭。
+     * 返回需要短暂提示的文案；取消提示时返回 null。
+     */
+    fun toggleHint(): String? {
+        if (hintActive) {
+            setHintActive(false)
+            return null
+        }
+        stopAutoPlay()
+        if (gameOver) return "游戏已结束，点「重开」再来一局"
+        if (paused) return "游戏已暂停，点「继续」后再使用提示"
+        val path = SnakeHint.plan(cols, rows, snake.toList(), dx, dy, food, HINT_PATH_STEPS)
+        if (path.isEmpty()) {
             return if (food.first < 0) "棋盘已被占满，没有可提示的方向"
             else "提示：所有方向都会立刻撞墙或撞到自己，已无安全方向，建议重开"
         }
-        hintDx = rec.dx; hintDy = rec.dy; hasHint = true
+        hintPath = path
+        hintActive = true
+        onHintChanged?.invoke(true)
         invalidate()
-        return rec.message
+        return buildHintMessage(path)
     }
 
     private fun placeFood() {
@@ -199,26 +312,32 @@ class SnakeView @JvmOverloads constructor(context: Context, attrs: AttributeSet?
 
     private fun tick() {
         if (gameOver) return
+        if (autoPlay) {
+            val rec = SnakeHint.recommend(cols, rows, snake.toList(), dx, dy, food)
+            if (rec == null) {
+                stopAutoPlay()
+            } else {
+                nextDx = rec.dx; nextDy = rec.dy
+            }
+        }
         dx = nextDx; dy = nextDy
         val head = snake.first()
         val nx = head.first + dx; val ny = head.second + dy
         if (nx !in 0 until cols || ny !in 0 until rows ||
             snake.toList().dropLast(1).contains(nx to ny)) {
-            gameOver = true; hasHint = false; invalidate(); return
+            gameOver = true; setHintActive(false); stopAutoPlay(); invalidate(); return
         }
         snake.addFirst(nx to ny)
         if (nx == food.first && ny == food.second) {
             score++
             onScoreChanged?.invoke()
             placeFood()
+            if (gameOver) stopAutoPlay()
         } else {
             snake.removeLast()
         }
-        // 提示开启期间随蛇的移动实时刷新推荐的下一格，直到玩家自己转向或重开
-        if (hasHint) {
-            val rec = SnakeHint.recommend(cols, rows, snake.toList(), dx, dy, food)
-            if (rec != null) { hintDx = rec.dx; hintDy = rec.dy } else hasHint = false
-        }
+        // 提示开启期间随蛇的移动实时重新规划，始终展示接下来最多 15 格的可执行路线。
+        if (gameOver) setHintActive(false) else refreshHintPath()
         invalidate()
     }
 
@@ -293,26 +412,38 @@ class SnakeView @JvmOverloads constructor(context: Context, attrs: AttributeSet?
                 canvas.drawCircle(ex + dx * eyeR * 0.25f, ey + dy * eyeR * 0.25f, pupilR, pupilPaint)
             }
         }
-        if (hasHint && !gameOver) {
-            val head = snake.first()
-            val tx = head.first + hintDx; val ty = head.second + hintDy
-            if (inside(tx, ty)) {
-                val l = ox + tx * cell + cell * 0.08f; val t = oy + ty * cell + cell * 0.08f
-                val r2 = ox + (tx + 1) * cell - cell * 0.08f; val b = oy + (ty + 1) * cell - cell * 0.08f
+        if (hintActive && !gameOver && hintPath.isNotEmpty()) {
+            hintStrokePaint.strokeWidth = maxOf(dp(1.2f), cell * 0.075f)
+            hintNumPaint.textSize = cell * 0.42f
+            val fm = hintNumPaint.fontMetrics
+            hintPath.forEachIndexed { index, (hx, hy) ->
+                if (!inside(hx, hy)) return@forEachIndexed
+                val inset = cell * if (index == 0) 0.05f else 0.10f
+                val l = ox + hx * cell + inset; val t = oy + hy * cell + inset
+                val r2 = ox + (hx + 1) * cell - inset; val b = oy + (hy + 1) * cell - inset
                 val rect = RectF(l, t, r2, b)
-                hintStrokePaint.strokeWidth = cell * 0.12f
-                canvas.drawRoundRect(rect, cell * 0.2f, cell * 0.2f, hintFillPaint)
-                canvas.drawRoundRect(rect, cell * 0.2f, cell * 0.2f, hintStrokePaint)
+                canvas.drawRoundRect(rect, cell * 0.18f, cell * 0.18f, hintFillPaint)
+                canvas.drawRoundRect(rect, cell * 0.18f, cell * 0.18f, hintStrokePaint)
+                val cx = ox + (hx + 0.5f) * cell
+                val cy = oy + (hy + 0.5f) * cell
+                val baseline = cy - (fm.ascent + fm.descent) / 2f
+                canvas.drawText((index + 1).toString(), cx, baseline, hintNumPaint)
             }
         }
-        if (gameOver) {
+        if (gameOver || paused) {
             canvas.drawRect(board, scrimPaint)
             textPaint.textSize = cell * 1.35f
             val cx = board.centerX()
             val cy = board.centerY()
-            canvas.drawText(I18n.tr(context, "游戏结束"), cx, cy - cell * 0.25f, textPaint)
-            subTextPaint.textSize = cell * 0.62f
-            canvas.drawText(I18n.tr(context, "点「重开」再来一局"), cx, cy + cell * 1.15f, subTextPaint)
+            if (gameOver) {
+                canvas.drawText(I18n.tr(context, "游戏结束"), cx, cy - cell * 0.25f, textPaint)
+                subTextPaint.textSize = cell * 0.62f
+                canvas.drawText(I18n.tr(context, "点「重开」再来一局"), cx, cy + cell * 1.15f, subTextPaint)
+            } else {
+                canvas.drawText(I18n.tr(context, "已暂停"), cx, cy - cell * 0.25f, textPaint)
+                subTextPaint.textSize = cell * 0.62f
+                canvas.drawText(I18n.tr(context, "点「继续」恢复"), cx, cy + cell * 1.15f, subTextPaint)
+            }
         }
     }
 

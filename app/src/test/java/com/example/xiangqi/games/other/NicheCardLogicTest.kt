@@ -51,6 +51,33 @@ class NicheCardLogicTest {
     }
 
     @Test
+    fun guandanAiKeepsCombinationsAndBlocksOneCardOpponent() {
+        // 手里有对 9 + 单 10，跟单 8 时应拆 10 保留对 9，而不是机械出最小 9 把对子拆散
+        val single8 = GdRules.evaluate(listOf(gd(8, 0)))!!
+        val follow = GuandanAi.decide(
+            listOf(gd(9, 0), gd(9, 1), gd(10, 2)), single8, 1, 0
+        )!!
+        assertEquals(GdType.SINGLE, follow.type)
+        assertEquals("应保留对 9，改出单 10", 10, follow.mainValue)
+
+        // 领牌时应优先走顺子 4-8，留下对 3，而不是把 8 张牌拆成更多手
+        val leadHand = listOf(
+            gd(3, 0), gd(3, 1), gd(4, 2), gd(5, 3), gd(6, 0, 1), gd(7, 1, 1), gd(8, 2, 1)
+        )
+        val lead = GuandanAi.decide(leadHand, null, -1, 0)!!
+        assertEquals(GdType.STRAIGHT, lead.type)
+        assertEquals(8, lead.mainValue)
+
+        // 下家对手只剩 1 张：手里有能压的单 10 和炸弹 5555 时，应直接用炸弹锁死这一轮
+        val current = GdRules.evaluate(listOf(gd(9, 0)))!!
+        val bombHand = listOf(gd(10, 0), gd(5, 0), gd(5, 1), gd(5, 2), gd(5, 3))
+        val sizes = intArrayOf(5, 1, 5, 5)
+        val block = GuandanAi.decide(bombHand, current, 1, 0, sizes)!!
+        assertTrue("下家只剩一张应出炸弹封锁", block.isBomb)
+        assertEquals(5, block.mainValue)
+    }
+
+    @Test
     fun guandanThreePairsAndTwoTriples() {
         // 三连对（连对）：334455，以及 QKA 的 A 当大
         val low = listOf(gd(3, 0), gd(3, 1), gd(4, 0), gd(4, 1), gd(5, 0), gd(5, 1))
@@ -178,6 +205,19 @@ class NicheCardLogicTest {
         // 接不上返回 null 需要抽牌
         val d3 = UnoAi.decide(listOf(blue5, blueSkip), red7, 0, 1, Random(3))
         assertNull(d3.card)
+
+        // 有普通同色牌可出且下家不危险时，应保留万能+4，不随手浪费
+        val red7b = deck.first { it.color == 0 && it.kind == UnoKind.NUM && it.num == 7 && it.id != red7.id }
+        val red9 = deck.first { it.color == 0 && it.kind == UnoKind.NUM && it.num == 9 }
+        val keepWild = UnoAi.decide(listOf(red7b, red9, wild4), red5, 0, 1, Random(5), 5)
+        assertNotNull(keepWild.card)
+        assertEquals("普通牌够用时保留万能+4", UnoKind.NUM, keepWild.card!!.kind)
+        assertEquals(0, keepWild.card!!.color)
+
+        // 下家只剩 1 张时，应优先用 +4 封死对手
+        val threatPlay = UnoAi.decide(listOf(red7b, red9, wild4), red5, 0, 1, Random(5), 1)
+        assertEquals(UnoKind.WILD4, threatPlay.card!!.kind)
+        assertEquals("+4 变色选剩余手牌最多的红色", 0, threatPlay.color)
     }
 
     @Test

@@ -10,6 +10,8 @@ import android.util.AttributeSet
 import android.view.MotionEvent
 import android.view.View
 
+import com.example.xiangqi.i18n.I18n
+
 /**
  * 通用变体棋盘：根据引擎返回的 FEN 绘制任意行列棋盘与棋子；
  * 合法性完全由引擎（Fairy-Stockfish）提供的合法着法列表决定。
@@ -154,8 +156,9 @@ class VariantBoardView @JvmOverloads constructor(
                 val duckPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#FFE082") }
                 canvas.drawCircle(cx, cy, cell * 0.36f, duckPaint)
                 textPaint.color = Color.parseColor("#4E342E")
-                textPaint.textSize = cell * 0.44f
-                canvas.drawText("鸭", cx, cy + cell * 0.16f, textPaint)
+                val english = I18n.isEnglish(context)
+                textPaint.textSize = cell * if (english) 0.26f else 0.44f
+                canvas.drawText(if (english) "Duck" else "鸭", cx, cy + cell * 0.10f, textPaint)
             } else {
                 // 墙格 / 已封锁格 / 蜗牛痕迹；特罗伊茨基等带墙棋盘需要明显区分
                 canvas.drawRect(cx - cell * 0.5f, cy - cell * 0.5f, cx + cell * 0.5f, cy + cell * 0.5f, wallPaint)

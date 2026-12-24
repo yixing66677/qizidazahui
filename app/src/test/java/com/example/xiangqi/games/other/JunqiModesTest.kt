@@ -305,6 +305,33 @@ class JunqiModesTest {
     }
 
     @Test
+    fun hiddenAndFlipAiFullBoardReturnLegalActionsWithinBudget() {
+        val hiddenBoard = JunqiRules.initialState(Random(9))
+        val known = BooleanArray(JunqiRules.N)
+        val t0 = System.nanoTime()
+        val mv = JunqiHiddenAi.bestMove(hiddenBoard, -1, known, 500L)
+        val ms0 = (System.nanoTime() - t0) / 1_000_000L
+        assertNotNull("满盘暗棋必须给出着法", mv)
+        assertTrue("AI 着法必须合法", mv in JunqiRules.legalMoves(hiddenBoard, -1))
+        assertTrue("暗棋思考不应超时太久，实际 ${ms0}ms", ms0 < 3000L)
+
+        val flipBoard = JunqiRules.flipInitialState(Random(3))
+        val shown = BooleanArray(JunqiRules.N)
+        val t1 = System.nanoTime()
+        val act = JunqiFlipAi.bestAction(flipBoard, shown, -1, Random(1))
+        val ms1 = (System.nanoTime() - t1) / 1_000_000L
+        assertNotNull("满盘翻棋必须给出动作", act)
+        val a = act!!
+        if (a is JunqiFlipAi.FlipAction.Move) {
+            assertTrue(a.move in JunqiRules.legalMoves(flipBoard, -1, shown, flipMode = true))
+        } else {
+            val pos = (a as JunqiFlipAi.FlipAction.Flip).pos
+            assertTrue("翻棋只能翻未翻开的棋子", flipBoard[pos] != 0 && !shown[pos])
+        }
+        assertTrue("翻棋思考不应超时太久，实际 ${ms1}ms", ms1 < 3000L)
+    }
+
+    @Test
     fun flipAiOnlyUsesShownPiecesAndCapturesWhenClearlyBetter() {
         // 没有任何己方明子时只能翻棋
         val b0 = IntArray(JunqiRules.N)

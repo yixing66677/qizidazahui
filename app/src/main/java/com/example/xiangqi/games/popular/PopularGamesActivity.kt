@@ -75,6 +75,7 @@ class PopularGamesActivity : AppCompatActivity() {
             "mastermind" -> com.example.xiangqi.games.other.MastermindActivity.start(this)
             "sokoban" -> com.example.xiangqi.games.other.SokobanActivity.start(this)
             "uno" -> com.example.xiangqi.games.other.UnoActivity.start(this)
+            "rubik3d" -> com.example.xiangqi.games.rubik3d.Rubik3DListActivity.start(this)
         }
     }
 }

@@ -90,27 +90,17 @@ class QuoridorActivity : AppCompatActivity() {
     }
 
     private fun restoreState(raw: String? = GameStore.get(this, "quoridor_state")): Boolean {
-        if (raw == null) return false
-        val p = raw.split("|", limit = 8)
-        if (p.size < 8) return false
-        val pn = p[0].split(",").map { it.toIntOrNull() ?: return false }
-        val wl = p[1].split(",").map { it.toIntOrNull() ?: return false }
-        if (pn.size != 2 || pn.any { it !in 0 until 81 } || pn[0] == pn[1]) return false
-        if (wl.size != 2 || wl.any { it !in 0..10 }) return false
-        val hs = p[6]; val vs = p[7]
-        if (hs.length != 64 || vs.length != 64) return false
-        val hv = BooleanArray(64) { hs[it] == '1' }
-        val vv = BooleanArray(64) { vs[it] == '1' }
-        for (i in 0 until 64) if (hv[i] && vv[i]) return false
+        val st = QuoridorRules.decodeState(raw) ?: return false
         aiGen++; hintGen++
-        pawns = pn.toIntArray(); walls = wl.toIntArray(); turn = p[2].toIntOrNull() ?: return false
-        if (turn !in 1..2) return false
-        hWalls = hv; vWalls = vv
-        over = p[3] == "1"; winner = p[4].toIntOrNull() ?: 0
-        wallHorizontal = p[5] == "1"
+        pawns = st.pawns
+        walls = st.wallsLeft
+        turn = st.turn
+        over = st.over
+        winner = st.winner
+        wallHorizontal = st.wallHorizontal
+        hWalls = st.hWalls
+        vWalls = st.vWalls
         hint = null
-        if (QuoridorRules.bfsDist(pawns[0], 0, hWalls, vWalls) >= QuoridorRules.INF ||
-            QuoridorRules.bfsDist(pawns[1], 8, hWalls, vWalls) >= QuoridorRules.INF) return false
         update()
         if (!over && !cfg.pvp && turn == 2) aiTurn()
         return true
@@ -187,8 +177,11 @@ class QuoridorActivity : AppCompatActivity() {
         if (walls[side - 1] <= 0) {
             Toast.makeText(this, "${if (side == 1) "红方" else "蓝方"}围栏已用完", Toast.LENGTH_SHORT).show(); return
         }
+        if (!QuoridorRules.isWallSlotFree(kind, wr, wc, hWalls, vWalls)) {
+            Toast.makeText(this, "这里不能放：会和相邻围栏重叠，墙只能首尾相接或换一排/列", Toast.LENGTH_LONG).show(); return
+        }
         if (!QuoridorRules.canPlaceWall(kind, wr, wc, pawns, hWalls, vWalls, walls, side)) {
-            Toast.makeText(this, "这里不能放：会挡死某方去路，或与已有围栏交叉；点「切换围栏」改方向", Toast.LENGTH_LONG).show(); return
+            Toast.makeText(this, "这里不能放：会把某一方完全挡死，没有路到底线", Toast.LENGTH_LONG).show(); return
         }
         clearHint()
         undo.record(exportSnapshot())
@@ -220,7 +213,7 @@ class QuoridorActivity : AppCompatActivity() {
         val snapPawns = pawns.copyOf(); val snapWalls = walls.copyOf()
         val snapH = hWalls.copyOf(); val snapV = vWalls.copyOf()
         val level = cfg.aiLevel
-        val budget = when (level) { 0 -> 220L; 2 -> 900L; else -> 550L }
+        val budget = OtherPlayPanels.aiBudget(cfg).second.coerceIn(200L, 1700L)
         update()
         lifecycleScope.launch {
             val mv = withContext(Dispatchers.Default) {
@@ -249,10 +242,11 @@ class QuoridorActivity : AppCompatActivity() {
         val gen = ++hintGen
         val snapPawns = pawns.copyOf(); val snapWalls = walls.copyOf()
         val snapH = hWalls.copyOf(); val snapV = vWalls.copyOf()
-        val (d, time) = OtherPlayPanels.hintBudget(cfg)
+        val (_, time) = OtherPlayPanels.hintBudget(cfg)
+        val hintLevel = cfg.hintLevel.coerceIn(0, 2)
         lifecycleScope.launch {
             val mv = withContext(Dispatchers.Default) {
-                QuoridorAi.bestMove(snapPawns, snapWalls, snapH, snapV, side, 1, time.coerceIn(300L, 900L))
+                QuoridorAi.bestMove(snapPawns, snapWalls, snapH, snapV, side, hintLevel, time.coerceIn(250L, 1600L))
             }
             if (gen != hintGen || over || turn != side || !pawns.contentEquals(snapPawns) ||
                 !hWalls.contentEquals(snapH) || !vWalls.contentEquals(snapV)) return@launch

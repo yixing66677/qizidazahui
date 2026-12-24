@@ -103,6 +103,70 @@ object HexAi {
         var untried: MutableList<Int>? = null
         var isTerminal = false
         var terminalWinner = 0
+        var prior = 0.0
+    }
+
+    /**
+     * 局部先验（0..1）：贴近己方棋群、能形成厚实连接/桥点、靠近中心的落点优先，
+     * 同时避开贴着对手但不构成自己连接的送子点。
+     */
+    private fun localPrior(board: IntArray, m: Int, side: Int): Double {
+        val opp = 3 - side
+        var own = 0
+        var oppN = 0
+        for (nb in HexRules.NEIGHBORS[m]) {
+            val v = board[nb]
+            if (v == side) own++ else if (v == opp) oppN++
+        }
+        // 己方多个相邻点互相连接更厚实；对角/侧翼的己方桥点也略加分。
+        var bridges = 0
+        val r = m / HexRules.N
+        val c = m % HexRules.N
+        val n = HexRules.N
+        val endpointDeltas = intArrayOf(-1, 2, -2, 1, -1, -1, 1, -2, 2, -1, 1, 1)
+        var k = 0
+        while (k < endpointDeltas.size) {
+            val nr = r + endpointDeltas[k]
+            val nc = c + endpointDeltas[k + 1]
+            k += 2
+            if (nr !in 0 until n || nc !in 0 until n) continue
+            val e = nr * n + nc
+            if (board[e] != side) continue
+            // 两个端点之间至少保留一个空/己方桥接点，避免给对手送断点。
+            var openBridge = 0
+            for (nb in HexRules.NEIGHBORS[m]) {
+                if (board[nb] == 0 || board[nb] == side) {
+                    for (nb2 in HexRules.NEIGHBORS[e]) {
+                        if (nb2 == nb) { openBridge++; break }
+                    }
+                }
+            }
+            if (openBridge >= 1) bridges++
+        }
+        val centerDist = kotlin.math.abs(r - n / 2) + kotlin.math.abs(c - n / 2)
+        val center = 1.0 - centerDist / 8.0
+        var p = own * 1.05 + own * own * 0.42 + bridges * 0.85 - oppN * 0.16 + center * 0.32
+        if (own + oppN > 0) p += 0.45
+        return (p / 7.0).coerceIn(0.0, 1.0)
+    }
+
+    /** 找一个能同时制造两个不同一步制胜点的落点；对手无立即胜点时这是必杀先手。 */
+    private fun findDoubleThreat(board: IntArray, side: Int, empties: List<Int>): Int {
+        val work = board.copyOf()
+        for (m in empties) {
+            if (work[m] != 0) continue
+            work[m] = side
+            var wins = 0
+            for (e in empties) {
+                if (work[e] != 0) continue
+                work[e] = side
+                if (HexRules.hasWon(work, side)) wins++
+                work[e] = 0
+                if (wins >= 2) { work[m] = 0; return m }
+            }
+            work[m] = 0
+        }
+        return -1
     }
 
     /** level 0 入门 / 1 进阶 / 2 大师；时间到会返回当前访问次数最多的着法。 */
@@ -125,11 +189,17 @@ object HexAi {
         if (blocks.isNotEmpty()) return blocks[rng.nextInt(blocks.size)]
         // 3. 开局优先中心附近，减少随机性
         if (empties.size == HexRules.CELLS) return (HexRules.N / 2) * HexRules.N + HexRules.N / 2
+        // 4. 进阶/大师：直接识别双杀点（下一回合两个不同点都能连成）
+        if (level >= 1) {
+            val doubleThreat = findDoubleThreat(board, side, empties)
+            if (doubleThreat >= 0) return doubleThreat
+        }
 
         val maxSims = when (level) { 0 -> 1400; 2 -> 18000; else -> 7000 }
         val deadline = System.nanoTime() + budgetMs.coerceAtLeast(80L) * 1_000_000L
         val root = Node(board.copyOf(), side, 0, -1, null)
-        root.untried = empties.shuffled(rng).toMutableList()
+        // 小根先验放在列表尾部，MCTS 先展开更有希望的落点。
+        root.untried = empties.shuffled(rng).sortedBy { localPrior(board, it, side) }.toMutableList()
         var sim = 0
         while (sim < maxSims) {
             if (sim >= 32 && (sim and 15) == 0 && System.nanoTime() > deadline) break
@@ -141,7 +211,7 @@ object HexAi {
                 val logN = ln(node.visits.coerceAtLeast(1).toDouble())
                 for (ch in node.children) {
                     val v = ch.visits.coerceAtLeast(1)
-                    val valU = ch.wins.toDouble() / v + 1.15 * sqrt(logN / v)
+                    val valU = ch.wins.toDouble() / v + 1.15 * sqrt(logN / v) + 0.30 * ch.prior
                     if (valU > bestVal) { bestVal = valU; best = ch }
                 }
                 node = best
@@ -158,8 +228,10 @@ object HexAi {
                 val m = untried.removeAt(untried.size - 1)
                 val nb = node.board.copyOf()
                 val mover = node.player
+                val prior = localPrior(node.board, m, mover)
                 nb[m] = mover
                 val child = Node(nb, 3 - mover, mover, m, node)
+                child.prior = prior
                 val w = HexRules.winner(nb)
                 if (w == 0 && nb.any { it == 0 }) child.untried = (0 until HexRules.CELLS).filter { nb[it] == 0 }.shuffled(rng).toMutableList()
                 else { child.isTerminal = true; child.terminalWinner = w }
@@ -179,8 +251,10 @@ object HexAi {
             sim++
         }
         if (root.children.isEmpty()) return empties[rng.nextInt(empties.size)]
+        // 有访问量的优先，其次胜率；访问量相同时按先验打破随机平局。
         return root.children.maxWithOrNull(compareBy<Node> { it.visits }
-            .thenBy { if (it.visits > 0) it.wins.toDouble() / it.visits else 0.0 })?.move ?: empties[0]
+            .thenBy { if (it.visits > 0) it.wins.toDouble() / it.visits else 0.0 }
+            .thenBy { it.prior })?.move ?: empties[0]
     }
 
     private fun backprop(node: Node, winner: Int) {
@@ -215,7 +289,7 @@ object HexAi {
                     if (v == p) own++ else if (v != 0) opp++
                 }
                 if (own + opp == 0) continue
-                val w = 1 + own * 3 + opp
+                val w = 1 + own * 3 + own * own + opp
                 cand[cnt] = i; weights[i] = w; totalW += w; cnt++
             }
             val pick: Int

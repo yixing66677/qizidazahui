@@ -107,6 +107,20 @@ object I18n {
         if (text.isNullOrEmpty() || context == null) return text ?: ""
         init(context)
         if (!isEnglish(context)) return text
+        return translateToEnglish(text)
+    }
+
+    /**
+     * 无论当前界面是中文还是英文，都返回对应的英文译名。
+     * 用于搜索别名：中文界面输入英文名（如 chess）也能搜到“中国象棋”。
+     */
+    fun en(context: Context?, text: String?): String {
+        if (text.isNullOrEmpty() || context == null) return text ?: ""
+        init(context)
+        return translateToEnglish(text)
+    }
+
+    private fun translateToEnglish(text: String): String {
         if (!hasCjk(text)) return text
         val leadLen = text.indexOfFirst { !it.isWhitespace() }
         if (leadLen < 0) return text

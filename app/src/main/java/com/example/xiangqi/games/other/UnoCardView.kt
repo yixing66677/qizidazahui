@@ -9,6 +9,8 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.view.View
 
+import com.example.xiangqi.i18n.I18n
+
 /** 自绘 UNO 牌面：红黄绿蓝四色 + 万能变色/万能+4，选中为金边；card=null 时画牌背。 */
 class UnoCardView(context: Context) : View(context) {
     var card: UnoCard? = null
@@ -26,7 +28,7 @@ class UnoCardView(context: Context) : View(context) {
 
     fun setCard(card: UnoCard?, selected: Boolean = false) {
         this.card = card; this.selected = selected
-        contentDescription = card?.let { UnoRules.cardLabel(it) } ?: "牌堆"
+        contentDescription = I18n.tr(context, card?.let { UnoRules.cardLabel(it) } ?: "牌堆")
         invalidate()
     }
 
@@ -93,7 +95,7 @@ class UnoCardView(context: Context) : View(context) {
             }
             canvas.restore()
         }
-        val sym = UnoRules.symbol(c)
+        val sym = displaySymbol(UnoRules.symbol(c))
         paint.textAlign = Paint.Align.CENTER
         paint.typeface = Typeface.DEFAULT_BOLD
         paint.textSize = if (sym.length >= 2) w * 0.40f else w * 0.50f
@@ -109,7 +111,7 @@ class UnoCardView(context: Context) : View(context) {
         canvas.restore()
         canvas.restore()
         // 左上角小字
-        val mini = UnoRules.symbol(c)
+        val mini = displaySymbol(UnoRules.symbol(c))
         paint.style = Paint.Style.FILL
         paint.textAlign = Paint.Align.LEFT
         paint.typeface = Typeface.DEFAULT_BOLD
@@ -131,6 +133,16 @@ class UnoCardView(context: Context) : View(context) {
             border.color = Color.parseColor("#80FFE082"); border.strokeWidth = dp(1f)
             val outer = RectF(rect.left - dp(1.4f), rect.top - dp(1.4f), rect.right + dp(1.4f), rect.bottom + dp(1.4f))
             canvas.drawRoundRect(outer, r + dp(1.4f), r + dp(1.4f), border)
+        }
+    }
+
+    private fun displaySymbol(raw: String): String {
+        if (!I18n.isEnglish(context)) return raw
+        return when (raw) {
+            "禁" -> "S"
+            "反" -> "R"
+            "变" -> "W"
+            else -> raw
         }
     }
 }

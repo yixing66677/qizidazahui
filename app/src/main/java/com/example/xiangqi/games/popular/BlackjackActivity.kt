@@ -203,7 +203,7 @@ class BlackjackActivity : AppCompatActivity() {
         }
         if (player.isEmpty() || dealer.isEmpty()) return
         val msg = BlackjackStrategy.explain(player, dealer[0])
-        hintLine = "提示：$msg"
+        hintLine = msg
         refresh()
         Toast.makeText(this, hintLine, Toast.LENGTH_LONG).show()
     }

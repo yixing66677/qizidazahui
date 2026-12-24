@@ -427,9 +427,50 @@ class BackgammonGame {
         }
     }
 
+    private class BgSnap(
+        val w: IntArray, val b: IntArray,
+        val bw: Int, val bb: Int, val ow: Int, val ob: Int,
+        val win: Int
+    )
+
+    private class BgRootCand(
+        val first: BgMove,
+        val finalState: BgSnap,
+        val used: Int,
+        val staticScore: Int
+    )
+
+    private class BgLeaf {
+        var snap: BgSnap? = null
+        var used: Int = -1
+        var score: Int = Int.MIN_VALUE
+    }
+
+    private fun captureSnap(): BgSnap =
+        BgSnap(white.copyOf(), black.copyOf(), barW, barB, offW, offB, winner)
+
+    private fun restoreSnap(s: BgSnap) {
+        white = s.w.copyOf(); black = s.b.copyOf()
+        barW = s.bw; barB = s.bb; offW = s.ow; offB = s.ob; winner = s.win
+    }
+
+    private fun snapKey(s: BgSnap): String {
+        val sb = StringBuilder(64)
+        for (v in s.w) sb.append(v.toChar())
+        for (v in s.b) sb.append(v.toChar())
+        sb.append(s.bw.toChar()).append(s.bb.toChar())
+            .append(s.ow.toChar()).append(s.ob.toChar()).append(s.win.toChar())
+        return sb.toString()
+    }
+
     /**
-     * AI 选择当前最佳单步走法：枚举本回合所有合法掷骰使用顺序（强制用完骰子/只用大骰等由
-     * legalTurnMoves 约束根着法），以回合结束后的评估值取代逐步贪心；带节点上限保证响应速度。
+     * AI 选择当前最佳单步走法：
+     *  1. 先枚举本回合所有合法掷骰使用顺序（强制用完骰子/只用大骰由 legalTurnMoves 约束根着法），
+     *     找出每个首步对应的最佳回合结束局面；
+     *  2. 再对这些候选终局做对手下一掷的期望应手搜索：枚举 21 种骰面组合
+     *     （豹子权重 1、非豹子权重 2，合计 36），对手在每种骰面下选择其最优完整回合，
+     *     用加权平均分选出真正让对手最难应对的首步；
+     *  3. 搜索只操作副本上的状态并在 finally 中完整恢复，不污染真实棋局。
      */
     fun aiBestMove(side: Int): BgMove? {
         if (winner != 0 || dice.isEmpty()) return null
@@ -438,61 +479,175 @@ class BackgammonGame {
         val orderedRoot = orderAiMoves(side, rootMoves)
         if (orderedRoot.size == 1) return orderedRoot[0]
 
-        var bestFirst: BgMove? = null
-        var bestUsed = -1
-        var bestScore = Int.MIN_VALUE
-        var bestDie = -1
-        var nodes = 0
-        val nodeLimit = 30_000
-        val searchDeadline = System.nanoTime() + 1_800_000_000L
+        val initW = white.copyOf(); val initB = black.copyOf()
+        val initBW = barW; val initBB = barB
+        val initOW = offW; val initOB = offB
+        val initWin = winner; val initDice = ArrayList(dice); val initTurn = turn
+        var answer: BgMove? = null
+        try {
+            answer = chooseBestTurnMove(side, orderedRoot)
+        } finally {
+            white = initW; black = initB; barW = initBW; barB = initBB
+            offW = initOW; offB = initOB; winner = initWin
+            dice = initDice; turn = initTurn
+        }
+        return answer ?: orderedRoot[0]
+    }
 
-        fun recordLeaf(used: Int, first: BgMove) {
-            val sc = if (winner != 0) {
-                val winSide = winner - 1
-                if (winSide == side) 1_000_000 + offOf(side) * 100 else -1_000_000
-            } else evaluate(side)
-            if (used > bestUsed ||
-                (used == bestUsed && sc > bestScore) ||
-                (used == bestUsed && sc == bestScore && first.die > bestDie)
-            ) {
-                bestUsed = used; bestScore = sc; bestFirst = first; bestDie = first.die
+    private fun chooseBestTurnMove(side: Int, orderedRoot: List<BgMove>): BgMove? {
+        val started = System.nanoTime()
+        val phase1Deadline = started + 800_000_000L
+        val nodeLimit1 = 16_000
+        var nodes1 = 0
+        val candidates = ArrayList<BgRootCand>(orderedRoot.size)
+
+        fun recordLeaf(used: Int, best: BgLeaf) {
+            val sc = when {
+                winner != 0 -> if (winner - 1 == side) 1_000_000 else -1_000_000
+                else -> evaluate(side)
+            }
+            if (used > best.used || (used == best.used && sc > best.score)) {
+                best.used = used; best.score = sc; best.snap = captureSnap()
             }
         }
 
-        fun dfs(used: Int, first: BgMove) {
-            if (nodes >= nodeLimit || System.nanoTime() > searchDeadline) return
-            nodes++
-            if (dice.isEmpty() || winner != 0) {
-                recordLeaf(used, first)
-                return
-            }
+        fun dfsOwn(used: Int, best: BgLeaf) {
+            if (nodes1 >= nodeLimit1) return
+            if ((nodes1 and 63) == 0 && used > 1 && System.nanoTime() > phase1Deadline) return
+            nodes1++
+            if (winner != 0 || dice.isEmpty()) { recordLeaf(used, best); return }
             val moves = legalMoves(side)
-            if (moves.isEmpty()) {
-                recordLeaf(used, first)
-                return
-            }
+            if (moves.isEmpty()) { recordLeaf(used, best); return }
             for (m in orderAiMoves(side, moves)) {
-                if (nodes >= nodeLimit || System.nanoTime() > searchDeadline) return
+                if (nodes1 >= nodeLimit1) return
+                if ((nodes1 and 63) == 0 && System.nanoTime() > phase1Deadline) return
                 val sw = white.copyOf(); val sb = black.copyOf()
-                val sbw = barW; val sbb = barB; val sow = offW; val sob = offB
+                val swb = barW; val sbb = barB; val swo = offW; val sbo = offB
                 val swin = winner; val sd = ArrayList(dice)
                 applyMoveFor(m, side)
-                dfs(used + 1, first)
-                white = sw; black = sb; barW = sbw; barB = sbb; offW = sow; offB = sob
+                dfsOwn(used + 1, best)
+                white = sw; black = sb; barW = swb; barB = sbb; offW = swo; offB = sbo
                 winner = swin; dice = sd
             }
         }
 
         for (m in orderedRoot) {
-            if (nodes >= nodeLimit || System.nanoTime() > searchDeadline) break
+            val best = BgLeaf()
             val sw = white.copyOf(); val sb = black.copyOf()
-            val sbw = barW; val sbb = barB; val sow = offW; val sob = offB
+            val swb = barW; val sbb = barB; val swo = offW; val sbo = offB
             val swin = winner; val sd = ArrayList(dice)
             applyMoveFor(m, side)
-            dfs(1, m)
-            white = sw; black = sb; barW = sbw; barB = sbb; offW = sow; offB = sob
+            if (nodes1 < nodeLimit1 && System.nanoTime() <= phase1Deadline) dfsOwn(1, best)
+            if (best.snap == null) {
+                best.used = 1
+                best.score = if (winner != 0) (if (winner - 1 == side) 1_000_000 else -1_000_000) else evaluate(side)
+                best.snap = captureSnap()
+            }
+            white = sw; black = sb; barW = swb; barB = sbb; offW = swo; offB = sbo
             winner = swin; dice = sd
+            candidates.add(BgRootCand(m, best.snap!!, best.used, best.score))
         }
-        return bestFirst ?: orderedRoot[0]
+
+        val cache = HashMap<String, Long>()
+        val phase2Deadline = started + 2_200_000_000L
+        var bestCand: BgRootCand? = null
+        var bestVal = Long.MIN_VALUE
+        for (c in candidates) {
+            val key = snapKey(c.finalState)
+            val exp = cache.getOrPut(key) {
+                expectedAfterOpponent(side, c.finalState, phase2Deadline)
+            }
+            val cur = bestCand
+            val better = cur == null || exp > bestVal ||
+                (exp == bestVal && (c.staticScore > cur.staticScore ||
+                    (c.staticScore == cur.staticScore && c.used > cur.used)))
+            if (better) {
+                bestVal = exp
+                bestCand = c
+            }
+        }
+        return bestCand?.first
+    }
+
+    /** 我方回合结束后，对手下一掷 21 种骰面组合的最优应手期望（我方视角）。 */
+    private fun expectedAfterOpponent(side: Int, finalState: BgSnap, deadline: Long): Long {
+        if (finalState.win != 0) {
+            return if (finalState.win - 1 == side) 1_150_000L else -1_150_000L
+        }
+        restoreSnap(finalState)
+        val standOur = evaluate(side).toLong()
+        val opp = 1 - side
+
+        fun oneRoll(a: Int, b: Int, isDouble: Boolean): Long {
+            restoreSnap(finalState)
+            dice = if (isDouble) arrayListOf(a, a, a, a) else arrayListOf(a, b)
+            if (System.nanoTime() > deadline) return standOur
+            val oppBest = opponentTurnBestScore(opp, 96, deadline)
+            return -oppBest.toLong()
+        }
+
+        var sum = 0L
+        for (d in 1..6) sum += oneRoll(d, d, true)
+        for (a in 1..5) {
+            for (b in a + 1..6) sum += 2L * oneRoll(a, b, false)
+        }
+        return sum / 36L
+    }
+
+    /**
+     * 对手一回合的最优静态分（对手视角，越大代表对手越好）。
+     * 用节点上限和截止时间控制耗时；不完整的分支不会计入有效终局，至少保留当前静态分。
+     */
+    private fun opponentTurnBestScore(opp: Int, nodeLimit: Int, deadline: Long): Int {
+        val startMax = maxPlayableDepth(opp)
+        val stand = evaluate(opp)
+        if (startMax <= 0) return stand
+        val rootMoves = legalMoves(opp)
+        val largest = dice.maxOrNull() ?: 0
+        val topDie = if (startMax <= 1 && dice.size >= 2 && dice.distinct().size > 1) {
+            if (rootMoves.any { it.die == largest }) largest else -1
+        } else -1
+
+        var best = stand
+        var nodes = 0
+        var aborted = false
+
+        fun dfs(used: Int) {
+            if (aborted) return
+            if (nodes >= nodeLimit) { aborted = true; return }
+            if ((nodes and 15) == 0 && System.nanoTime() > deadline) { aborted = true; return }
+            nodes++
+            if (winner != 0) {
+                val sc = evaluate(opp)
+                if (sc > best) best = sc
+                return
+            }
+            val moves = legalMoves(opp)
+            if (moves.isEmpty()) {
+                if (used >= startMax) {
+                    val sc = evaluate(opp)
+                    if (sc > best) best = sc
+                }
+                return
+            }
+            if (dice.isEmpty()) {
+                val sc = evaluate(opp)
+                if (sc > best) best = sc
+                return
+            }
+            for (m in orderAiMoves(opp, moves)) {
+                if (aborted) return
+                if (used == 0 && topDie >= 1 && m.die != topDie) continue
+                val sw = white.copyOf(); val sb = black.copyOf()
+                val swb = barW; val sbb = barB; val swo = offW; val sbo = offB
+                val swin = winner; val sd = ArrayList(dice)
+                applyMoveFor(m, opp)
+                dfs(used + 1)
+                white = sw; black = sb; barW = swb; barB = sbb; offW = swo; offB = sbo
+                winner = swin; dice = sd
+            }
+        }
+        dfs(0)
+        return best
     }
 }

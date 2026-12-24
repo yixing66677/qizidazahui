@@ -13,6 +13,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.lifecycleScope
 import com.example.xiangqi.DialogManager
+import com.example.xiangqi.EngineLevel
 import com.example.xiangqi.MenuAction
 import com.example.xiangqi.OptionRow
 import com.example.xiangqi.R
@@ -22,6 +23,9 @@ import com.example.xiangqi.core.engine.PlayLevel
 import com.example.xiangqi.core.GameSaves
 import com.example.xiangqi.core.GameStore
 import com.example.xiangqi.labelForDepth
+import com.example.xiangqi.online.OnlineGame
+import com.example.xiangqi.online.OnlineGameController
+import com.example.xiangqi.online.OnlineSession
 import kotlinx.coroutines.launch
 
 /**
@@ -47,6 +51,8 @@ class GoActivity : AppCompatActivity() {
 
     private var busy = false
     private var generation = 0
+    private var onlineMode = false
+    private var onlineController: OnlineGameController? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -80,14 +86,29 @@ class GoActivity : AppCompatActivity() {
         game.onChange = { refreshBoard(); persistState() }
         boardView.onPointTap = { r, c -> onPointTap(r, c) }
 
-        boardView.flipped = getSharedPreferences("go", MODE_PRIVATE).getBoolean("flipped", false)
-        val saved = GameStore.get(this, "go")
-        if (saved == null || !game.loadState(saved)) game.reset()
+        onlineMode = OnlineSession.isOnlineIntent(intent)
+        boardView.flipped = false
+        if (onlineMode) {
+            val myFirst = intent.getBooleanExtra(OnlineSession.EXTRA_MY_FIRST, true)
+            val extraSize = intent.getIntExtra(OnlineSession.EXTRA_SIZE, 19)
+            val size = if (extraSize == 9 || extraSize == 13 || extraSize == 19) extraSize else 19
+            game.blackIsComputer = false
+            game.whiteIsComputer = false
+            game.hintDepth = intent.getIntExtra(OnlineSession.EXTRA_HINT_DEPTH, EngineLevel.ADVANCED.depth)
+            game.editMode = false
+            game.reset(size)
+            boardView.flipped = !myFirst
+        } else {
+            boardView.flipped = getSharedPreferences("go", MODE_PRIVATE).getBoolean("flipped", false)
+            val saved = GameStore.get(this, "go")
+            if (saved == null || !game.loadState(saved)) game.reset()
+        }
         boardView.board = game.board
         boardView.deadMarks = game.deadMarks
 
         setupButtons()
-        if (game.isDeadPhase()) handleDeadPhaseStarted(showToast = false)
+        if (onlineMode) setupOnline()
+        else if (game.isDeadPhase()) handleDeadPhaseStarted(showToast = false)
 
         lifecycleScope.launch {
             engine.start()
@@ -108,9 +129,116 @@ class GoActivity : AppCompatActivity() {
         refreshBoard()
     }
 
+    // ---------------- 联机模式 ----------------
+
+    private fun setupOnline() {
+        val first = intent.getBooleanExtra(OnlineSession.EXTRA_MY_FIRST, true)
+        val ctrl = OnlineGameController(
+            activity = this,
+            dialogs = dialogs,
+            kind = OnlineGame.GO,
+            initialFirst = first,
+            getHintDepth = { game.hintDepth },
+            setHintDepth = { game.hintDepth = it },
+            getState = { game.saveState() },
+            applySnapshot = { },
+            afterSnapshotApplied = { },
+            isMyTurn = { onlineController?.meFirst?.let { (game.turn == GoRule.BLACK) == it } ?: false },
+            canUndo = { game.canUndo() },
+            performHint = { runHintNow() },
+            performUndoSteps = { steps ->
+                var done = 0
+                while (done < steps && game.canUndo()) {
+                    game.undoForHuman()
+                    done++
+                }
+                refreshBoard()
+            },
+            resumeDeadPhase = {
+                game.resumeFromDeadPhase()
+                refreshBoard()
+            },
+            isDeadPhase = { game.isDeadPhase() },
+            resetGame = { depth, myFirst ->
+                cancelThinking()
+                val size = game.size
+                game.hintDepth = depth
+                game.blackIsComputer = false
+                game.whiteIsComputer = false
+                game.editMode = false
+                editBarScroll.visibility = android.view.View.GONE
+                game.reset(size)
+                boardView.flipped = !myFirst
+                refreshBoard()
+            },
+            flipBoard = { boardView.flipped = !boardView.flipped },
+            showRecord = { showRecordText() },
+            showAbout = { showAbout() },
+            exitApp = { doExit() },
+            onLeaveMatch = { finish() },
+            applyGoPlay = { r, c ->
+                if (game.play(r, c)) { refreshBoard(); checkOnlineGoResult() }
+            },
+            applyGoPass = {
+                game.pass()
+                refreshBoard()
+                if (game.isDeadPhase()) {
+                    toast("双方连续停一手，进入死子确认阶段")
+                    handleDeadPhaseStarted(showToast = false)
+                } else {
+                    toast("对手停一手")
+                    checkOnlineGoResult()
+                }
+            },
+            applyGoToggleDead = { r, c ->
+                if (game.isDeadPhase() && game.toggleDeadAt(r, c)) {
+                    val marked = game.deadMarks.getOrNull(r)?.getOrNull(c) == true
+                    toast(if (marked) "对手将一处标记为死子" else "对手取消了一处死子标记")
+                    refreshBoard()
+                }
+            },
+            applyGoConfirmDead = { senderFirst ->
+                if (game.isDeadPhase()) {
+                    val side = if (senderFirst) GoRule.BLACK else GoRule.WHITE
+                    game.confirmDead(side)
+                    refreshBoard()
+                    val r = game.result()
+                    if (r != null) {
+                        toast(r)
+                        onlineController?.markEnded()
+                        updateActionButtons()
+                    } else {
+                        toast("对手已确认死子，请核对并点击“确认死子”")
+                    }
+                }
+            }
+        )
+        onlineController = ctrl
+        ctrl.start()
+    }
+
+    private fun checkOnlineGoResult() {
+        val r = game.result() ?: return
+        toast(r)
+        onlineController?.markEnded()
+        updateActionButtons()
+    }
+
+    private fun isOnlineGoMyTurn(): Boolean = onlineController?.meFirst?.let { (game.turn == GoRule.BLACK) == it } ?: false
+
+    private fun isMyGoSideConfirmed(): Boolean {
+        if (!game.isDeadPhase()) return false
+        val first = onlineController?.meFirst ?: return false
+        return if (first) game.blackDeadConfirmed else game.whiteDeadConfirmed
+    }
+
     // ---------------- 弹窗 ----------------
 
     private fun showNewGameDialog() {
+        if (onlineMode) {
+            onlineController?.showNewGamePanel()
+            return
+        }
         val rows = listOf(
             OptionRow(getString(R.string.label_black), listOf(getString(R.string.opt_player), getString(R.string.opt_computer)), if (game.blackIsComputer) 1 else 0),
             OptionRow(getString(R.string.label_white), listOf(getString(R.string.opt_player), getString(R.string.opt_computer)), if (game.whiteIsComputer) 1 else 0),
@@ -142,6 +270,10 @@ class GoActivity : AppCompatActivity() {
     }
 
     private fun showSettingsDialog() {
+        if (onlineMode) {
+            onlineController?.showSettingsPanel()
+            return
+        }
         if (game.isDeadPhase()) { toast("请先完成死子确认或悔棋回到对局"); return }
         val rows = listOf(
             OptionRow(getString(R.string.label_black), listOf(getString(R.string.opt_player), getString(R.string.opt_computer)), if (game.blackIsComputer) 1 else 0),
@@ -169,7 +301,13 @@ class GoActivity : AppCompatActivity() {
         }
     }
 
-    private fun showMenuDialog() = dialogs.showMenuPanel { handleMenuAction(it) }
+    private fun showMenuDialog() {
+        if (onlineMode) {
+            onlineController?.showMenu()
+            return
+        }
+        dialogs.showMenuPanel { handleMenuAction(it) }
+    }
 
     private fun handleMenuAction(action: MenuAction) {
         when (action) {
@@ -257,6 +395,10 @@ class GoActivity : AppCompatActivity() {
     // ---------------- 悔棋 / 提示 / 返回 ----------------
 
     private fun onUndo() {
+        if (onlineMode) {
+            if (!busy && !game.editMode) onlineController?.requestUndo()
+            return
+        }
         if (busy || game.editMode) return
         if (game.isDeadPhase() && !game.canUndo()) {
             // 兼容旧存档/异常存档：没有悔棋栈时也能退出死子确认，恢复对弈
@@ -271,10 +413,22 @@ class GoActivity : AppCompatActivity() {
     }
 
     private fun onHint() {
+        if (onlineMode) {
+            if (game.isDeadPhase()) { toast("死子确认阶段不能请求提示"); return }
+            if (!busy && !game.editMode) onlineController?.requestHint()
+            return
+        }
         if (busy || game.editMode) return
         if (game.result() != null) { toast(game.result()!!); return }
         if (game.isDeadPhase()) { toast("死子确认阶段不能请求提示"); return }
         if (game.isComputerTurn()) { toast("轮到电脑，无需提示"); return }
+        runHintNow()
+    }
+
+    private fun runHintNow() {
+        if (busy || game.editMode) return
+        if (game.result() != null) { toast(game.result()!!); return }
+        if (game.isDeadPhase()) { toast("死子确认阶段不能请求提示"); return }
         lifecycleScope.launch {
             val gen = generation
             setBusy(true)
@@ -285,7 +439,15 @@ class GoActivity : AppCompatActivity() {
                 toast("提示：停一手（pass）")
                 game.pass()
                 refreshBoard()
-                runComputerIfNeeded()
+                if (onlineMode) {
+                    onlineController?.sendGoAction("pass")
+                    if (game.isDeadPhase()) {
+                        toast("双方连续停一手，进入死子确认阶段")
+                        handleDeadPhaseStarted(showToast = false)
+                    }
+                } else {
+                    runComputerIfNeeded()
+                }
                 return@launch
             }
             val mv = raw?.let { GoRule.parseGtp(it) }
@@ -297,6 +459,10 @@ class GoActivity : AppCompatActivity() {
 
     private fun onBack() {
         if (dialogs.back()) return
+        if (onlineMode) {
+            onlineController?.confirmLeave()
+            return
+        }
         if (game.editMode) {
             exitEditMode(cancel = true)
             runComputerIfNeeded()
@@ -313,6 +479,23 @@ class GoActivity : AppCompatActivity() {
             return
         }
         if (busy) return
+        if (onlineMode) {
+            val c = onlineController ?: return
+            if (c.isEnded()) { toast("本局已结束，可点击新局再来一盘"); return }
+            if (c.isBusyWaiting()) return
+            if (game.isDeadPhase()) {
+                if (isMyGoSideConfirmed()) { toast("你已确认死子，等待对手确认"); return }
+                if (game.toggleDeadAt(row, col)) {
+                    val marked = game.deadMarks.getOrNull(row)?.getOrNull(col) == true
+                    toast(if (marked) "已标记为死子" else "已取消死子标记")
+                    refreshBoard()
+                    c.sendGoAction("toggle_dead", row, col)
+                }
+                return
+            }
+            if (game.result() != null) { toast(game.result()!!); return }
+            if (!isOnlineGoMyTurn()) { toast("还没轮到你走棋"); return }
+        }
         if (game.isDeadPhase()) {
             // 死子确认阶段：点击棋子/整块切换死活标记
             if (game.toggleDeadAt(row, col)) {
@@ -330,11 +513,35 @@ class GoActivity : AppCompatActivity() {
     private fun doHumanMove(row: Int, col: Int) {
         if (!game.play(row, col)) return
         refreshBoard()
+        if (onlineMode) {
+            onlineController?.sendGoAction("play", row, col)
+            checkOnlineGoResult()
+            return
+        }
         runComputerIfNeeded()
     }
 
     private fun onPass() {
         if (busy || game.editMode) return
+        if (onlineMode) {
+            val c = onlineController ?: return
+            if (c.isEnded()) { toast("本局已结束，可点击新局再来一盘"); return }
+            if (c.isBusyWaiting()) return
+            // 死子确认阶段：这个按钮变成“确认死子”
+            if (game.isDeadPhase()) { onConfirmDead(); return }
+            if (game.result() != null) { toast(game.result()!!); return }
+            if (!isOnlineGoMyTurn()) { toast("还没轮到你走棋"); return }
+            game.pass()
+            refreshBoard()
+            c.sendGoAction("pass")
+            if (game.isDeadPhase()) {
+                toast("双方连续停一手，进入死子确认阶段")
+                handleDeadPhaseStarted(showToast = false)
+            } else {
+                toast("你停一手")
+            }
+            return
+        }
         // 死子确认阶段：这个按钮变成“确认死子”
         if (game.isDeadPhase()) { onConfirmDead(); return }
         if (game.result() != null) { toast(game.result()!!); return }
@@ -368,6 +575,26 @@ class GoActivity : AppCompatActivity() {
     /** 玩家点击“确认死子”：双人局双方依次确认；人机局由电脑确认玩家当前标记。 */
     private fun onConfirmDead() {
         if (busy || !game.isDeadPhase()) return
+        if (onlineMode) {
+            val c = onlineController ?: return
+            if (c.isEnded()) return
+            if (c.isBusyWaiting()) return
+            val mySide = if (c.meFirst) GoRule.BLACK else GoRule.WHITE
+            val already = if (mySide == GoRule.BLACK) game.blackDeadConfirmed else game.whiteDeadConfirmed
+            if (already) { toast("你已确认死子，等待对手确认"); return }
+            if (!game.confirmDead(mySide)) return
+            refreshBoard()
+            c.sendGoAction("confirm_dead")
+            val r = game.result()
+            if (r != null) {
+                toast(r)
+                c.markEnded()
+                updateActionButtons()
+            } else {
+                toast("已确认死子，等待对手确认")
+            }
+            return
+        }
         val blackHuman = !game.blackIsComputer
         val whiteHuman = !game.whiteIsComputer
         when {
@@ -409,6 +636,7 @@ class GoActivity : AppCompatActivity() {
     // ---------------- 电脑走棋 ----------------
 
     private fun runComputerIfNeeded() {
+        if (onlineMode) return
         if (busy || game.editMode) return
         if (game.isDeadPhase()) return
         if (game.result() != null) { toast(game.result()!!); return }
@@ -540,7 +768,7 @@ class GoActivity : AppCompatActivity() {
     // ---------------- 刷新 ----------------
 
     private fun persistState() {
-        if (game.editMode) return
+        if (onlineMode || game.editMode) return
         GameStore.put(this, "go", game.saveState())
     }
 
@@ -551,14 +779,26 @@ class GoActivity : AppCompatActivity() {
         boardView.invalidate()
         val deadPhase = game.isDeadPhase()
         scoringBanner.visibility = if (deadPhase) android.view.View.VISIBLE else android.view.View.GONE
-        btnPass.text = if (deadPhase) "确认死子" else "停一手"
-        btnPass.isEnabled = !busy && !game.editMode
-        btnUndo.isEnabled = game.canUndo() && !busy && !game.editMode
+        btnPass.text = if (deadPhase) {
+            if (onlineMode && isMyGoSideConfirmed()) "等待对手确认" else "确认死子"
+        } else "停一手"
+        updateActionButtons()
+    }
+
+    private fun updateActionButtons() {
+        if (onlineMode) {
+            val blocked = busy || (onlineController?.isBusyWaiting() ?: false) || (onlineController?.isEnded() ?: false)
+            btnPass.isEnabled = !blocked && !(game.isDeadPhase() && isMyGoSideConfirmed())
+            btnUndo.isEnabled = !blocked && game.canUndo()
+        } else {
+            btnPass.isEnabled = !busy && !game.editMode
+            btnUndo.isEnabled = game.canUndo() && !busy && !game.editMode
+        }
     }
 
     private fun setBusy(b: Boolean) {
         busy = b
-        btnUndo.isEnabled = game.canUndo() && !busy && !game.editMode
+        updateActionButtons()
         thinkingIndicator.visibility = if (b) android.view.View.VISIBLE else android.view.View.GONE
     }
 
@@ -566,6 +806,8 @@ class GoActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        onlineController?.dispose()
+        onlineController = null
         engine.shutdownSync()
         engine.destroyScope()
     }

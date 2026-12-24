@@ -1,9 +1,7 @@
 package com.example.xiangqi
 
 import android.os.Bundle
-import android.speech.tts.TextToSpeech
 import android.content.Intent
-import java.util.Locale
 import android.view.Gravity
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -14,6 +12,10 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.lifecycleScope
 import com.example.xiangqi.core.GameStore
+import com.example.xiangqi.core.engine.EngineRuntime
+import com.example.xiangqi.online.OnlineGame
+import com.example.xiangqi.online.OnlineGameController
+import com.example.xiangqi.online.OnlineSession
 import kotlinx.coroutines.launch
 
 /**
@@ -54,8 +56,18 @@ class MainActivity : AppCompatActivity() {
     private var editBrush: Char = Piece.EMPTY
     private var editBackup: String? = null
 
-    private var tts: TextToSpeech? = null
+    /** 本轮无吃子计数已经弹过哪些自然限着预警档位。 */
+    private val naturalWarned = HashSet<Int>()
+    private var lastNoCapturePlies = 0
+
+    /** 当前循环已提醒过的（违规类型+违规方），避免同一循环里每个重复局面都弹一次。 */
+    private var lastPerpetualWarningKey: String? = null
+
+    private lateinit var soundPlayer: XiangqiSoundPlayer
     private var sfxVol: Float = 0.8f
+
+    private var onlineMode = false
+    private var onlineController: OnlineGameController? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -82,7 +94,8 @@ class MainActivity : AppCompatActivity() {
         dialogs = DialogManager(this, overlayContainer)
 
         // 读取持久化设置：玩家配置/水平/提示深度/让子 + 线程数
-        Prefs.loadIntoGame(this, game)
+        onlineMode = OnlineSession.isOnlineIntent(intent)
+        if (!onlineMode) Prefs.loadIntoGame(this, game)
         val savedThreads = Prefs.loadThreads(this)
         if (savedThreads > 0) engine.setThreads(savedThreads)
         engine.setMultiPVPreference(Prefs.loadMultiPV(this))
@@ -95,15 +108,29 @@ class MainActivity : AppCompatActivity() {
         game.onChange = { refreshBoard(); persistState() }
         boardView.onPointTap = { row, col -> onPointTap(row, col) }
 
-        boardView.flipped = getSharedPreferences("xiangqi", MODE_PRIVATE).getBoolean("flipped", false)
-        val saved = GameStore.get(this, "xiangqi")
-        if (saved != null) game.loadState(saved)
-        boardView.board = game.board
+        if (onlineMode) {
+            val myFirst = intent.getBooleanExtra(OnlineSession.EXTRA_MY_FIRST, true)
+            game.redIsComputer = false
+            game.blackIsComputer = false
+            game.hintDepth = intent.getIntExtra(OnlineSession.EXTRA_HINT_DEPTH, EngineLevel.ADVANCED.depth)
+            game.editMode = false
+            game.reset(keepConfig = true)
+            boardView.flipped = !myFirst
+            lastNoCapturePlies = game.noCapturePlies()
+            boardView.board = game.board
+        } else {
+            boardView.flipped = getSharedPreferences("xiangqi", MODE_PRIVATE).getBoolean("flipped", false)
+            val saved = GameStore.get(this, "xiangqi")
+            if (saved != null) game.loadState(saved)
+            lastNoCapturePlies = game.noCapturePlies()
+            boardView.board = game.board
+        }
 
         setupButtons()
+        if (onlineMode) setupOnline()
 
-        setupTts()
         sfxVol = Prefs.loadSfxVol(this)
+        soundPlayer = XiangqiSoundPlayer(this)
 
         // 启动引擎：复制 assets 文件 → 授权 → 启动进程 → UCI 握手
         lifecycleScope.launch {
@@ -129,10 +156,77 @@ class MainActivity : AppCompatActivity() {
     }
 
     // ------------------------------------------------------------------
+    // 联机模式
+    // ------------------------------------------------------------------
+
+    private fun setupOnline() {
+        val first = intent.getBooleanExtra(OnlineSession.EXTRA_MY_FIRST, true)
+        val ctrl = OnlineGameController(
+            activity = this,
+            dialogs = dialogs,
+            kind = OnlineGame.XIANGQI,
+            initialFirst = first,
+            getHintDepth = { game.hintDepth },
+            setHintDepth = { game.hintDepth = it },
+            getState = { game.saveState() },
+            applySnapshot = { s ->
+                game.loadState(s)
+                game.redIsComputer = false
+                game.blackIsComputer = false
+                game.editMode = false
+                editBarScroll.visibility = android.view.View.GONE
+                resetRuleWarningState()
+                clearSelection()
+                refreshBoard()
+            },
+            afterSnapshotApplied = { checkOnlineResult() },
+            isMyTurn = { isOnlineMyTurn() },
+            canUndo = { game.canUndo() },
+            performHint = { runHintNow() },
+            performUndoSteps = { },
+            resumeDeadPhase = { },
+            isDeadPhase = { false },
+            resetGame = { depth, myFirst ->
+                cancelThinking()
+                game.hintDepth = depth
+                game.redIsComputer = false
+                game.blackIsComputer = false
+                game.editMode = false
+                editBarScroll.visibility = android.view.View.GONE
+                game.reset(keepConfig = true)
+                resetRuleWarningState()
+                clearSelection()
+                boardView.flipped = !myFirst
+                refreshBoard()
+            },
+            flipBoard = { boardView.flipped = !boardView.flipped },
+            showRecord = { showRecordText() },
+            showAbout = { showAbout() },
+            exitApp = { doExit() },
+            onLeaveMatch = { finish() }
+        )
+        onlineController = ctrl
+        ctrl.start()
+    }
+
+    private fun isOnlineMyTurn(): Boolean = onlineController?.meFirst?.let { first ->
+        (game.turn == Side.RED) == first
+    } ?: false
+
+    private fun checkOnlineResult() {
+        val r = game.evaluateResult()
+        if (r != GameResult.Playing) handleGameOver(r)
+    }
+
+    // ------------------------------------------------------------------
     // 弹窗：新局 / 设置 / 菜单
     // ------------------------------------------------------------------
 
     private fun showNewGameDialog() {
+        if (onlineMode) {
+            onlineController?.showNewGamePanel()
+            return
+        }
         val rows = listOf(
             OptionRow(getString(R.string.label_red), listOf(getString(R.string.opt_player), getString(R.string.opt_computer)), if (game.redIsComputer) 1 else 0),
             OptionRow(getString(R.string.label_black), listOf(getString(R.string.opt_player), getString(R.string.opt_computer)), if (game.blackIsComputer) 1 else 0),
@@ -163,6 +257,7 @@ class MainActivity : AppCompatActivity() {
         Prefs.saveGame(this, game)
         exitEditMode()
         game.reset()
+        resetRuleWarningState()
         clearSelection()
         refreshBoard()
         // 新局：销毁旧引擎进程并重启，保证全局单进程；随后电脑若先手则自动走棋
@@ -175,6 +270,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showSettingsDialog() {
+        if (onlineMode) {
+            onlineController?.showSettingsPanel()
+            return
+        }
         val rows = listOf(
             OptionRow(getString(R.string.label_red), listOf(getString(R.string.opt_player), getString(R.string.opt_computer)), if (game.redIsComputer) 1 else 0),
             OptionRow(getString(R.string.label_black), listOf(getString(R.string.opt_player), getString(R.string.opt_computer)), if (game.blackIsComputer) 1 else 0),
@@ -202,6 +301,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showMenuDialog() {
+        if (onlineMode) {
+            onlineController?.showMenu()
+            return
+        }
         dialogs.showMenuPanel { action -> handleMenuAction(action) }
     }
 
@@ -242,8 +345,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showAbout() {
+        val useFairyX86 = EngineRuntime.isX86()
         val info = buildString {
-            appendLine("中国象棋（皮卡鱼 AI）")
+            appendLine(if (useFairyX86) "中国象棋（Fairy-Stockfish AI）" else "中国象棋（皮卡鱼 AI）")
             appendLine("版本：${packageManager.getPackageInfo(packageName, 0).versionName}")
             appendLine()
             appendLine("引擎：${engine.engineName}")
@@ -252,7 +356,7 @@ class MainActivity : AppCompatActivity() {
             appendLine("引擎进程：${if (engine.isRunning()) "运行中" else "未运行"}")
             appendLine()
             appendLine("开源许可：")
-            appendLine("Pikafish 为 GPLv3 开源引擎，")
+            appendLine(if (useFairyX86) "Fairy-Stockfish 为 GPLv3 开源引擎，" else "Pikafish 为 GPLv3 开源引擎，")
             appendLine("本项目仅用于学习与自用。")
         }
         dialogs.showTextPanel(getString(R.string.menu_about), info)
@@ -284,6 +388,7 @@ class MainActivity : AppCompatActivity() {
                             toast("棋谱数据损坏，载入失败")
                             return@launch
                         }
+                        resetRuleWarningState()
                         clearSelection()
                         refreshBoard()
                         persistState()
@@ -309,22 +414,36 @@ class MainActivity : AppCompatActivity() {
     // ------------------------------------------------------------------
 
     private fun onUndo() {
+        if (onlineMode) {
+            onlineController?.requestUndo()
+            return
+        }
         if (busy || game.editMode) return
         if (!game.canUndo()) {
             toast("没有可悔棋的着法")
             return
         }
         game.undoForHuman()
+        resetRuleWarningState()
         clearSelection()
         refreshBoard()
     }
 
     private fun onHint() {
+        if (onlineMode) {
+            onlineController?.requestHint()
+            return
+        }
         if (busy || game.editMode) return
         if (game.isComputerTurn()) {
             toast("轮到电脑，无需提示")
             return
         }
+        runHintNow()
+    }
+
+    private fun runHintNow() {
+        if (busy || game.editMode) return
         if (game.evaluateResult() != GameResult.Playing) return
         lifecycleScope.launch {
             val gen = generation
@@ -350,6 +469,10 @@ class MainActivity : AppCompatActivity() {
     /** 【返回】：优先关闭弹窗；其次退出摆局；都没有则返回主菜单（翻转方向只由菜单控制）。 */
     private fun onBack() {
         if (dialogs.back()) return
+        if (onlineMode) {
+            onlineController?.confirmLeave()
+            return
+        }
         if (game.editMode) {
             exitEditMode(cancel = true)
             runComputerIfNeeded()
@@ -369,6 +492,12 @@ class MainActivity : AppCompatActivity() {
             return
         }
         if (busy) return
+        if (onlineMode) {
+            val c = onlineController ?: return
+            if (c.isEnded()) { toast("本局已结束，可点击新局再来一盘"); return }
+            if (c.isBusyWaiting()) return
+            if (!isOnlineMyTurn()) { toast("还没轮到你走棋"); return }
+        }
         if (game.evaluateResult() != GameResult.Playing) return
         if (game.isComputerTurn()) return
 
@@ -395,13 +524,25 @@ class MainActivity : AppCompatActivity() {
     private fun doHumanMove(move: Move) {
         val captured = game.board[move.toRow][move.toCol] != Piece.EMPTY
         if (!game.playMove(move)) return
-        announceMove(captured)
+        val result = game.evaluateResult()
+        // 先起音效，再做其余界面刷新，尽量做到“落子即响”
+        announceMove(captured, result)
         clearSelection()
         refreshBoard()
-        val result = game.evaluateResult()
+        if (onlineMode) {
+            onlineController?.onLocalStateChanged()
+            if (result != GameResult.Playing) {
+                onlineController?.markEnded()
+                handleGameOver(result)
+            } else {
+                maybeShowRuleWarning()
+            }
+            return
+        }
         if (result != GameResult.Playing) {
             handleGameOver(result)
         } else {
+            if (!game.isComputerTurn()) maybeShowRuleWarning()
             runComputerIfNeeded()
         }
     }
@@ -418,6 +559,7 @@ class MainActivity : AppCompatActivity() {
     // ------------------------------------------------------------------
 
     private fun runComputerIfNeeded() {
+        if (onlineMode) return
         if (busy || game.editMode) return
         if (!game.isComputerTurn()) return
         if (game.evaluateResult() != GameResult.Playing) {
@@ -448,10 +590,21 @@ class MainActivity : AppCompatActivity() {
                 // 若引擎返回的走法被规则判定非法（极少发生），终止循环避免死循环
                 val captured = game.board[move.toRow][move.toCol] != Piece.EMPTY
                 if (!game.playMove(move)) break
-                announceMove(captured)
+                val resultAfter = game.evaluateResult()
+                // 先起音效再刷新界面，避免额外重绘拖慢落子声
+                announceMove(captured, resultAfter)
                 refreshBoard()
+                // 电脑走完后可能已经将死/困毙/判和玩家；此时轮次不再属于电脑，
+                // 必须在跳出循环前结算，否则界面会无提示地卡在终局。
+                if (resultAfter != GameResult.Playing) {
+                    handleGameOver(resultAfter)
+                    break
+                }
             }
-            if (gen == generation) setBusy(false)
+            if (gen == generation) {
+                setBusy(false)
+                if (gen == generation) maybeShowRuleWarning()
+            }
         }
     }
 
@@ -480,14 +633,59 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun handleGameOver(result: GameResult) {
+        if (result == GameResult.Playing) return
+        if (onlineMode) onlineController?.markEnded()
         val msg = when (result) {
             is GameResult.Checkmate -> "将死！${sideName(result.winner)}获胜"
             is GameResult.Stalemate -> "困毙！${sideName(result.winner)}获胜"
             is GameResult.PerpetualViolation -> "${result.kind}违规判负！${sideName(result.winner)}获胜"
-            GameResult.Draw -> "和棋（自然限着或普通重复局面）"
+            GameResult.Draw -> "和棋：${game.drawReasonText()}"
             else -> return
         }
         toast(msg)
+    }
+
+    /**
+     * 规则预警：像「提示」一样用短暂的 Toast 浮出，不遮挡棋盘、不需要点确认。
+     * 在轮到玩家行动且局面仍在进行时检查，电脑思考期间不弹，避免文案被电脑应手作废。
+     */
+    private fun maybeShowRuleWarning() {
+        if (game.editMode || busy) return
+        if (game.evaluateResult() != GameResult.Playing) return
+        if (game.isComputerTurn()) return
+        val plies = game.noCapturePlies()
+        if (plies < lastNoCapturePlies) naturalWarned.clear()
+        lastNoCapturePlies = plies
+        val perpetual = game.perpetualWarning()
+        if (perpetual == null) {
+            lastPerpetualWarningKey = null
+        } else {
+            val key = "${perpetual.kind}:${perpetual.violator?.name ?: "BOTH"}"
+            if (key != lastPerpetualWarningKey) {
+                lastPerpetualWarningKey = key
+                val v = perpetual.violator
+                val action = if (perpetual.kind == "长将") "将军" else "追捉"
+                val msg = if (v == null) {
+                    "${perpetual.kind}预警：双方连续${action}，继续重复同一局面将判和棋"
+                } else {
+                    "${perpetual.kind}预警：${sideName(v)}连续${action}形成循环，再重复一次将判${sideName(v)}${perpetual.kind}负"
+                }
+                toastLong(msg)
+                return
+            }
+        }
+        val left = game.naturalLimitRemaining()
+        if (ChessGameManager.nextNaturalWarningThreshold(left, naturalWarned) == null) return
+        // 把当前已达到的阈值一并记为已提醒，避免读档/一次跨越多个档位时连弹多次。
+        naturalWarned.addAll(ChessGameManager.NATURAL_WARNING_REMAINING.filter { it >= left })
+        toastLong("自然限着预警：已连续无吃子 $plies/120 步，还剩 $left 步将判和")
+    }
+
+    /** 清空自然限着预警记录（新局/读档/悔棋/摆局时调用）。 */
+    private fun resetRuleWarningState() {
+        naturalWarned.clear()
+        lastNoCapturePlies = game.noCapturePlies()
+        lastPerpetualWarningKey = null
     }
 
     private fun sideName(side: Side) = if (side == Side.RED) "红方" else "黑方"
@@ -498,6 +696,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun enterEditMode() {
         cancelThinking()
+        resetRuleWarningState()
         if (!game.editMode) editBackup = game.saveState()
         game.editMode = true
         editBrush = Piece.R_PAWN
@@ -517,6 +716,7 @@ class MainActivity : AppCompatActivity() {
                 if (backup != null) game.loadState(backup)
             }
             editBackup = null
+            resetRuleWarningState()
             refreshBoard()
             persistState()
         }
@@ -534,6 +734,7 @@ class MainActivity : AppCompatActivity() {
         exitEditMode()
         // 以当前棋盘为新局面，清空历史，沿用摆局前的轮走方
         game.setPosition(ChessRule.cloneBoard(game.board), if (redToMove) Side.RED else Side.BLACK)
+        resetRuleWarningState()
         refreshBoard()
         toast(if (redToMove) "摆局完成，红方先行" else "摆局完成，黑方先行")
         runComputerIfNeeded()
@@ -591,6 +792,7 @@ class MainActivity : AppCompatActivity() {
     // ------------------------------------------------------------------
 
     private fun persistState() {
+        if (onlineMode) return
         GameStore.put(this, "xiangqi", game.saveState())
     }
 
@@ -601,8 +803,16 @@ class MainActivity : AppCompatActivity() {
         boardView.legalTargets = currentLegal
         boardView.hintMove = null
         boardView.invalidate()
-        btnUndo.isEnabled = game.canUndo() && !busy && !game.editMode
+        updateUndoEnabled()
         syncAutoMultiPV()
+    }
+
+    private fun updateUndoEnabled() {
+        btnUndo.isEnabled = if (onlineMode) {
+            game.canUndo() && !busy && !(onlineController?.isBusyWaiting() ?: false) && !(onlineController?.isEnded() ?: false)
+        } else {
+            game.canUndo() && !busy && !game.editMode
+        }
     }
 
     /**
@@ -619,7 +829,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun setBusy(b: Boolean) {
         busy = b
-        btnUndo.isEnabled = game.canUndo() && !busy && !game.editMode
+        updateUndoEnabled()
         // AI 思考提示条：思考期间常驻显示，思考结束隐藏；位于棋盘上方空白处，不遮挡棋盘
         thinkingIndicator.visibility = if (b) android.view.View.VISIBLE else android.view.View.GONE
     }
@@ -628,32 +838,36 @@ class MainActivity : AppCompatActivity() {
         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
     }
 
-    // ------------------------------------------------------------------
-    // 语音播报
-    // ------------------------------------------------------------------
-
-    private fun setupTts() {
-        tts = TextToSpeech(this) { status ->
-            if (status == TextToSpeech.SUCCESS) tts?.language = Locale.CHINESE
-        }
+    private fun toastLong(msg: String) {
+        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
     }
 
-    private fun announceMove(captured: Boolean) {
-        val check = game.isCurrentInCheck()
-        if (captured) speak("吃")
-        if (check) speak("将军")
-        // 普通走子才说“走”，避免与“吃/将军”叠音
-        if (!captured && !check) speak("走")
+    // ------------------------------------------------------------------
+    // 音效与语音播报（本地 WAV 音效 + 人声，不再使用系统 TTS）
+    // ------------------------------------------------------------------
+
+    private fun announceMove(captured: Boolean, result: GameResult = game.evaluateResult()) {
+        val checkmate = result is GameResult.Checkmate
+        val check = result == GameResult.Playing && game.isCurrentInCheck()
+        soundPlayer.playMove(captured, check, checkmate, sfxVol)
     }
 
-    private fun speak(text: String) {
-        val b = Bundle().apply { putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, sfxVol) }
-        tts?.speak(text, TextToSpeech.QUEUE_ADD, b, "ann")
+    override fun onResume() {
+        super.onResume()
+        // 从主菜单设置页返回时同步最新音量
+        sfxVol = Prefs.loadSfxVol(this)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        if (::soundPlayer.isInitialized) soundPlayer.stop()
     }
 
     override fun onDestroy() {
         super.onDestroy()
-        tts?.shutdown()
+        onlineController?.dispose()
+        onlineController = null
+        if (::soundPlayer.isInitialized) soundPlayer.release()
         // 此时 lifecycleScope 已被取消，无法再挂起；用同步方式确保引擎进程被销毁，防止后台残留
         engine.shutdownSync()
         engine.destroyScope()

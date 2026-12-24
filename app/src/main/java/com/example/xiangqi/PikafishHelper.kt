@@ -1,5 +1,6 @@
 package com.example.xiangqi
 
+import com.example.xiangqi.core.engine.EngineAssetCache
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -64,8 +65,8 @@ object PikafishHelper {
             engineDir = File(context.filesDir, ENGINE_DIR_NAME)
             if (!engineDir.exists()) engineDir.mkdirs()
 
-            // NNUE 权重：复制到与引擎同目录（大文件，仅缺失时复制）
-            copyAssetIfNeeded(context, ASSET_NNUE, nnueFile)
+            // NNUE 权重：复制到与引擎同目录（同版本跳过，覆盖安装新 APK 后自动更新）
+            EngineAssetCache.copyAssetIfNeeded(context, ASSET_NNUE, nnueFile)
 
             // 可执行体：优先使用系统解压到 nativeLibraryDir 的 libpikafish.so
             val native = File(context.applicationInfo.nativeLibraryDir, NATIVE_LIB_NAME)
@@ -75,7 +76,7 @@ object PikafishHelper {
             } else {
                 // 回退（旧系统）：从 assets 复制二进制到 filesDir 并 chmod 加执行位
                 val fallback = File(engineDir, ASSET_BINARY)
-                copyAssetIfNeeded(context, ASSET_BINARY, fallback)
+                EngineAssetCache.copyAssetIfNeeded(context, ASSET_BINARY, fallback)
                 chmodExecute(fallback)
                 binaryFile = fallback
                 binarySource = "filesDir(chmod)"
@@ -84,34 +85,7 @@ object PikafishHelper {
             engineDir
         }
 
-    /** 从 assets 复制单个文件到目标（已存在且非空则跳过，避免每次启动重复拷贝大文件）。 */
-    private fun copyAssetIfNeeded(
-        context: android.content.Context,
-        assetName: String,
-        target: File
-    ) {
-        // 已存在且大小正常则跳过
-        if (target.exists() && target.length() > 0L) return
-
-        // 先写入临时文件，成功后原子重命名，避免拷贝中断产生半截文件
-        val tmp = File(target.parentFile, target.name + ".tmp")
-        context.assets.open(assetName).use { input ->
-            tmp.outputStream().use { output ->
-                input.copyTo(output, bufferSize = 128 * 1024)
-                output.flush()
-            }
-        }
-        if (tmp.renameTo(target)) {
-            target.setLastModified(System.currentTimeMillis())
-        } else {
-            // 重命名失败：直接覆盖式复制
-            context.assets.open(assetName).use { input ->
-                target.outputStream().use { output -> input.copyTo(output, bufferSize = 128 * 1024) }
-            }
-            tmp.delete()
-        }
-    }
-
+    
     /** 通过 /system/bin/chmod 赋予可执行权限。 */
     private fun chmodExecute(file: File) {
         try {

@@ -55,7 +55,7 @@ class BanqiPiecePickerView(context: Context) : View(context) {
             compareBy<Int> { if (BanqiRules.side(it) == 1) 0 else 1 }
                 .thenByDescending { BanqiRules.type(it) }
         )
-        contentDescription = "可选棋子：${items.joinToString(" ") { BanqiRules.pieceName(it) }}"
+        contentDescription = I18n.tr(context, "可选棋子：${items.joinToString(" ") { BanqiRules.pieceName(it) }}")
         requestLayout()
         invalidate()
     }

@@ -49,6 +49,12 @@
     <string name="btn_notice">Notice</string>
     <string name="btn_bgm">🎵 Music</string>
     <string name="btn_volume">🔊 Volume</string>
+    <string name="btn_backend">Connect\nBackend</string>
+    <string name="backend_connected_short">Backend On\n%1$s</string>
+    <string name="menu_search_hint">Search games…</string>
+    <string name="menu_search_empty">No matching games</string>
+    <string name="search_cat_other">Other Chess</string>
+    <string name="search_cat_popular">Other Games</string>
 
     <!-- 弹窗选项值 -->
     <string name="opt_player">Player</string>

@@ -20,6 +20,7 @@ app/release/
 *.p12
 *.pfx
 *.pem
+/keystore.properties
 
 # ===== 日志、临时文件与本地审计产物 =====
 *.log

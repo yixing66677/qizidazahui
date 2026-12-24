@@ -18,11 +18,15 @@ import com.example.xiangqi.MenuAction
 import com.example.xiangqi.OptionRow
 import com.example.xiangqi.R
 import com.example.xiangqi.core.engine.EngineProcess
+import com.example.xiangqi.core.engine.EngineRuntime
 import com.example.xiangqi.core.engine.PlayLevel
 import com.example.xiangqi.core.GameSaves
 import com.example.xiangqi.core.GameStore
 import com.example.xiangqi.core.engine.UciEngine
 import com.example.xiangqi.labelForDepth
+import com.example.xiangqi.online.OnlineGame
+import com.example.xiangqi.online.OnlineGameController
+import com.example.xiangqi.online.OnlineSession
 import kotlinx.coroutines.launch
 
 /**
@@ -50,6 +54,8 @@ class ChessActivity : AppCompatActivity() {
     private var currentLegal: List<ChessMove> = emptyList()
     private var busy = false
     private var generation = 0
+    private var onlineMode = false
+    private var onlineController: OnlineGameController? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -70,10 +76,17 @@ class ChessActivity : AppCompatActivity() {
         editBarScroll = findViewById(R.id.editBarScroll)
         editBar = findViewById(R.id.editBar)
 
+        val useFairyX86 = EngineRuntime.isX86()
         engine = UciEngine(
             applicationContext,
-            EngineProcess("libstockfish.so", emptyList(), "chess"),
-            logTag = "ChessEngine",
+            if (useFairyX86) {
+                // x86_64 只携带 Fairy-Stockfish：标准国际象棋使用内置 nn-46832cfbead3.nnue
+                EngineProcess(EngineRuntime.FAIRY_LIB, emptyList(), EngineRuntime.CHESS_X86_FAIRY_DIR)
+            } else {
+                EngineProcess("libstockfish.so", emptyList(), "chess")
+            },
+            variant = if (useFairyX86) "chess" else null,
+            logTag = if (useFairyX86) "ChessFairyEngine" else "ChessEngine",
             remoteEngine = "stockfish"
         )
         dialogs = DialogManager(this, overlayContainer)
@@ -83,16 +96,29 @@ class ChessActivity : AppCompatActivity() {
         game.onChange = { refreshBoard(); persistState() }
         boardView.onPointTap = { r, c -> onPointTap(r, c) }
 
-        boardView.flipped = getSharedPreferences("chess", MODE_PRIVATE).getBoolean("flipped", false)
-        val saved = GameStore.get(this, "chess")
-        if (saved == null || !game.loadState(saved)) game.reset()
+        onlineMode = OnlineSession.isOnlineIntent(intent)
+        boardView.flipped = false
+        if (onlineMode) {
+            val myFirst = intent.getBooleanExtra(OnlineSession.EXTRA_MY_FIRST, true)
+            game.whiteIsComputer = false
+            game.blackIsComputer = false
+            game.hintDepth = intent.getIntExtra(OnlineSession.EXTRA_HINT_DEPTH, EngineLevel.ADVANCED.depth)
+            game.editMode = false
+            game.reset()
+            boardView.flipped = !myFirst
+        } else {
+            boardView.flipped = getSharedPreferences("chess", MODE_PRIVATE).getBoolean("flipped", false)
+            val saved = GameStore.get(this, "chess")
+            if (saved == null || !game.loadState(saved)) game.reset()
+        }
         boardView.board = game.state.board
 
         setupButtons()
+        if (onlineMode) setupOnline()
 
         lifecycleScope.launch {
             engine.start()
-            if (!engine.isRunning()) toast("Stockfish 引擎启动失败")
+            if (!engine.isRunning()) toast(if (useFairyX86) "Fairy 引擎启动失败" else "Stockfish 引擎启动失败")
         }
     }
 
@@ -108,9 +134,68 @@ class ChessActivity : AppCompatActivity() {
         refreshBoard()
     }
 
+    // ---------------- 联机模式 ----------------
+
+    private fun setupOnline() {
+        val first = intent.getBooleanExtra(OnlineSession.EXTRA_MY_FIRST, true)
+        val ctrl = OnlineGameController(
+            activity = this,
+            dialogs = dialogs,
+            kind = OnlineGame.CHESS,
+            initialFirst = first,
+            getHintDepth = { game.hintDepth },
+            setHintDepth = { game.hintDepth = it },
+            getState = { game.saveState() },
+            applySnapshot = { s ->
+                game.loadState(s)
+                game.whiteIsComputer = false
+                game.blackIsComputer = false
+                game.editMode = false
+                editBarScroll.visibility = android.view.View.GONE
+                clearSelection()
+                refreshBoard()
+            },
+            afterSnapshotApplied = { checkOnlineResult() },
+            isMyTurn = { onlineController?.meFirst?.let { game.isWhiteTurn() == it } ?: false },
+            canUndo = { game.canUndo() },
+            performHint = { runHintNow() },
+            performUndoSteps = { },
+            resumeDeadPhase = { },
+            isDeadPhase = { false },
+            resetGame = { depth, myFirst ->
+                cancelThinking()
+                game.hintDepth = depth
+                game.whiteIsComputer = false
+                game.blackIsComputer = false
+                game.editMode = false
+                editBarScroll.visibility = android.view.View.GONE
+                game.reset()
+                clearSelection()
+                boardView.flipped = !myFirst
+                refreshBoard()
+            },
+            flipBoard = { boardView.flipped = !boardView.flipped },
+            showRecord = { showRecordText() },
+            showAbout = { showAbout() },
+            exitApp = { doExit() },
+            onLeaveMatch = { finish() }
+        )
+        onlineController = ctrl
+        ctrl.start()
+    }
+
+    private fun checkOnlineResult() {
+        val r = game.result()
+        if (r != ChessResult.Playing) handleGameOver(r)
+    }
+
     // ---------------- 弹窗 ----------------
 
     private fun showNewGameDialog() {
+        if (onlineMode) {
+            onlineController?.showNewGamePanel()
+            return
+        }
         val rows = listOf(
             OptionRow(getString(R.string.label_white), listOf(getString(R.string.opt_player), getString(R.string.opt_computer)), if (game.whiteIsComputer) 1 else 0),
             OptionRow(getString(R.string.label_black), listOf(getString(R.string.opt_player), getString(R.string.opt_computer)), if (game.blackIsComputer) 1 else 0),
@@ -145,6 +230,10 @@ class ChessActivity : AppCompatActivity() {
     }
 
     private fun showSettingsDialog() {
+        if (onlineMode) {
+            onlineController?.showSettingsPanel()
+            return
+        }
         val rows = listOf(
             OptionRow(getString(R.string.label_white), listOf(getString(R.string.opt_player), getString(R.string.opt_computer)), if (game.whiteIsComputer) 1 else 0),
             OptionRow(getString(R.string.label_black), listOf(getString(R.string.opt_player), getString(R.string.opt_computer)), if (game.blackIsComputer) 1 else 0),
@@ -172,6 +261,10 @@ class ChessActivity : AppCompatActivity() {
     }
 
     private fun showMenuDialog() {
+        if (onlineMode) {
+            onlineController?.showMenu()
+            return
+        }
         dialogs.showMenuPanel { handleMenuAction(it) }
     }
 
@@ -242,12 +335,13 @@ class ChessActivity : AppCompatActivity() {
     }
 
     private fun showAbout() {
+        val useFairyX86 = EngineRuntime.isX86()
         val info = buildString {
-            appendLine("国际象棋（Stockfish）")
+            appendLine(if (useFairyX86) "国际象棋（Fairy-Stockfish）" else "国际象棋（Stockfish）")
             appendLine("引擎：${engine.engineName()}")
             appendLine("引擎进程：${if (engine.isRunning()) "运行中" else "未运行"}")
             appendLine()
-            appendLine("Stockfish 为 GPLv3 开源引擎，本项目仅用于学习与自用。")
+            appendLine(if (useFairyX86) "Fairy-Stockfish 为 GPLv3 开源引擎，本项目仅用于学习与自用。" else "Stockfish 为 GPLv3 开源引擎，本项目仅用于学习与自用。")
         }
         dialogs.showTextPanel(getString(R.string.menu_about), info)
     }
@@ -261,6 +355,10 @@ class ChessActivity : AppCompatActivity() {
     // ---------------- 悔棋 / 提示 / 返回 ----------------
 
     private fun onUndo() {
+        if (onlineMode) {
+            if (!busy) onlineController?.requestUndo()
+            return
+        }
         if (busy) return
         if (!game.canUndo()) {
             toast("没有可悔棋的着法")
@@ -272,11 +370,20 @@ class ChessActivity : AppCompatActivity() {
     }
 
     private fun onHint() {
+        if (onlineMode) {
+            if (!busy) onlineController?.requestHint()
+            return
+        }
         if (busy) return
         if (game.isComputerTurn()) {
             toast("轮到电脑，无需提示")
             return
         }
+        runHintNow()
+    }
+
+    private fun runHintNow() {
+        if (busy) return
         if (game.result() != ChessResult.Playing) return
         lifecycleScope.launch {
             val gen = generation
@@ -297,6 +404,10 @@ class ChessActivity : AppCompatActivity() {
 
     private fun onBack() {
         if (dialogs.back()) return
+        if (onlineMode) {
+            onlineController?.confirmLeave()
+            return
+        }
         if (game.editMode) {
             exitEditMode(cancel = true)
             runComputerIfNeeded()
@@ -314,6 +425,14 @@ class ChessActivity : AppCompatActivity() {
             return
         }
         if (busy) return
+        if (onlineMode) {
+            val c = onlineController ?: return
+            if (c.isEnded()) { toast("本局已结束，可点击新局再来一盘"); return }
+            if (c.isBusyWaiting()) return
+            if (!(c.meFirst && game.isWhiteTurn() || !c.meFirst && !game.isWhiteTurn())) {
+                toast("还没轮到你走棋"); return
+            }
+        }
         if (game.result() != ChessResult.Playing) return
         if (game.isComputerTurn()) return
 
@@ -347,6 +466,14 @@ class ChessActivity : AppCompatActivity() {
         clearSelection()
         refreshBoard()
         val result = game.result()
+        if (onlineMode) {
+            onlineController?.onLocalStateChanged()
+            if (result != ChessResult.Playing) {
+                onlineController?.markEnded()
+                handleGameOver(result)
+            }
+            return
+        }
         if (result != ChessResult.Playing) handleGameOver(result) else runComputerIfNeeded()
     }
 
@@ -374,6 +501,7 @@ class ChessActivity : AppCompatActivity() {
     // ---------------- 电脑走棋 ----------------
 
     private fun runComputerIfNeeded() {
+        if (onlineMode) return
         if (busy || game.editMode) return
         if (!game.isComputerTurn()) return
         if (game.result() != ChessResult.Playing) {
@@ -416,6 +544,8 @@ class ChessActivity : AppCompatActivity() {
     }
 
     private fun handleGameOver(result: ChessResult) {
+        if (result == ChessResult.Playing) return
+        if (onlineMode) onlineController?.markEnded()
         val msg = when (result) {
             is ChessResult.Checkmate -> "将死！" + (if (result.whiteWins) "白方" else "黑方") + "获胜"
             ChessResult.Stalemate -> "逼和，和棋"
@@ -434,6 +564,7 @@ class ChessActivity : AppCompatActivity() {
     // ---------------- 刷新 ----------------
 
     private fun persistState() {
+        if (onlineMode) return
         GameStore.put(this, "chess", game.saveState())
     }
 
@@ -444,12 +575,20 @@ class ChessActivity : AppCompatActivity() {
         boardView.legalTargets = currentLegal
         boardView.hintMove = null
         boardView.invalidate()
-        btnUndo.isEnabled = game.canUndo() && !busy && !game.editMode
+        updateUndoEnabled()
+    }
+
+    private fun updateUndoEnabled() {
+        btnUndo.isEnabled = if (onlineMode) {
+            game.canUndo() && !busy && !(onlineController?.isBusyWaiting() ?: false) && !(onlineController?.isEnded() ?: false)
+        } else {
+            game.canUndo() && !busy && !game.editMode
+        }
     }
 
     private fun setBusy(b: Boolean) {
         busy = b
-        btnUndo.isEnabled = game.canUndo() && !busy && !game.editMode
+        updateUndoEnabled()
         thinkingIndicator.visibility = if (b) android.view.View.VISIBLE else android.view.View.GONE
     }
 
@@ -552,6 +691,8 @@ class ChessActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        onlineController?.dispose()
+        onlineController = null
         engine.shutdownSync()
         engine.destroyScope()
     }

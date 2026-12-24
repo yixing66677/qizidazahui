@@ -87,61 +87,32 @@ object DotsBoxesRules {
 }
 
 object DotsBoxesAi {
+    private class Abort : RuntimeException(null, null, false, false)
     private class EndgameAbort : RuntimeException(null, null, false, false)
 
-    private fun cloneEdges(e: BooleanArray) = e.copyOf()
-    private fun cloneOwners(o: IntArray) = o.copyOf()
+    private val BOX_MASKS = LongArray(DotsBoxesRules.BOXES) { b ->
+        var m = 0L
+        for (e in DotsBoxesRules.boxEdges(b)) m = m or (1L shl e)
+        m
+    }
+    private val ADJ = Array(DotsBoxesRules.EDGES) { DotsBoxesRules.adjacentBoxes(it) }
+    private const val FULL_MASK = (1L shl DotsBoxesRules.EDGES) - 1L
 
-    /** 贪心连吃：先落 firstEdge，只要还能补盒就继续吃，返回总共吃到的盒数（会修改传入的副本）。 */
-    private fun simulateChain(edges: BooleanArray, owners: IntArray, side: Int, firstEdge: Int): Int {
-        var gained = DotsBoxesRules.applyEdge(edges, owners, firstEdge, side)
-        while (true) {
-            var next = -1; var bestGain = 0
-            for (e in 0 until DotsBoxesRules.EDGES) {
-                if (edges[e]) continue
-                val g = DotsBoxesRules.boxesGainedBy(edges, owners, e)
-                if (g > bestGain) { bestGain = g; next = e; if (g >= 2) break }
-            }
-            if (next < 0 || bestGain <= 0) break
-            gained += DotsBoxesRules.applyEdge(edges, owners, next, side)
+    private class ChainOutcome(val mask: Long, val owners: IntArray, val gained: Int)
+
+    private class SearchCtx(val deadlineNs: Long) {
+        var nodes = 0
+        fun tick() {
+            nodes++
+            if ((nodes and 31) == 0 && System.nanoTime() > deadlineNs) throw Abort()
         }
-        return gained
+        fun timeUp(): Boolean = System.nanoTime() > deadlineNs
     }
 
-    /** 某方在当前局面下能通过“立即补盒 + 连吃”拿到的最大盒数（只读，不修改原数组）。 */
-    private fun bestChain(edges: BooleanArray, owners: IntArray, side: Int): Int {
-        var best = 0
-        for (e in 0 until DotsBoxesRules.EDGES) {
-            if (edges[e]) continue
-            if (DotsBoxesRules.boxesGainedBy(edges, owners, e) <= 0) continue
-            val ec = cloneEdges(edges); val oc = cloneOwners(owners)
-            val g = simulateChain(ec, oc, side, e)
-            if (g > best) best = g
-        }
-        return best
-    }
-
-    /** 统计当前还剩多少条“安全边”（补上后不会白送对手一个 3 边格）。 */
-    private fun safeEdgeCount(edges: BooleanArray, owners: IntArray): Int {
-        var cnt = 0
-        for (e in 0 until DotsBoxesRules.EDGES) {
-            if (edges[e]) continue
-            if (isSafe(edges, owners, e)) cnt++
-        }
-        return cnt
-    }
-
-    private fun isSafe(edges: BooleanArray, owners: IntArray, e: Int): Boolean {
-        edges[e] = true
-        var safe = true
-        for (b in DotsBoxesRules.adjacentBoxes(e)) {
-            if (owners[b] != 0) continue
-            val be = DotsBoxesRules.boxEdges(b)
-            var filled = 0; for (x in be) if (edges[x]) filled++
-            if (filled == 3) { safe = false; break }
-        }
-        edges[e] = false
-        return safe
+    private fun toMask(edges: BooleanArray): Long {
+        var m = 0L
+        for (e in 0 until DotsBoxesRules.EDGES) if (edges[e]) m = m or (1L shl e)
+        return m
     }
 
     private fun boxDiff(owners: IntArray, rootSide: Int): Int {
@@ -150,80 +121,140 @@ object DotsBoxesAi {
         return a - b
     }
 
-    /**
-     * 从当前局面出发、轮到 turn 走的后续净收益（rootSide 视角的盒数差）。
-     * plies 表示还要向后看几轮“对方/己方连吃链”。
-     */
-    private fun lineValue(edges: BooleanArray, owners: IntArray, turn: Int, rootSide: Int, plies: Int): Int {
-        if (DotsBoxesRules.availableEdges(edges).isEmpty()) return boxDiff(owners, rootSide)
-        if (plies <= 0) return boxDiff(owners, rootSide)
-        // 找 turn 的最佳连吃链（若没有立即补盒的边，则视为轮到对方，连吃收益 0）
-        var bestGain = 0; var bestE = -1; var bestEdges: BooleanArray? = null; var bestOwners: IntArray? = null
-        for (e in 0 until DotsBoxesRules.EDGES) {
-            if (edges[e]) continue
-            if (DotsBoxesRules.boxesGainedBy(edges, owners, e) <= 0) continue
-            val ec = cloneEdges(edges); val oc = cloneOwners(owners)
-            val g = simulateChain(ec, oc, turn, e)
-            if (g > bestGain) { bestGain = g; bestE = e; bestEdges = ec; bestOwners = oc }
-        }
-        if (bestE < 0) return boxDiff(owners, rootSide)
-        return lineValue(bestEdges!!, bestOwners!!, 3 - turn, rootSide, plies - 1)
-    }
-
-    // ---------- 残局精确求解：剩余边 ≤15 时用记忆化极小化极大算出最优着法 ----------
-    private fun completedBy(edges: BooleanArray, e: Int): Int {
+    private fun gainedBy(mask: Long, owners: IntArray, e: Int): Int {
+        if ((mask and (1L shl e)) != 0L) return 0
+        val nm = mask or (1L shl e)
         var g = 0
-        for (b in DotsBoxesRules.adjacentBoxes(e)) {
-            var full = true
-            for (x in DotsBoxesRules.boxEdges(b)) if (!edges[x]) { full = false; break }
-            if (full) g++
+        for (b in ADJ[e]) {
+            if (owners[b] == 0 && (nm and BOX_MASKS[b]) == BOX_MASKS[b]) g++
         }
         return g
     }
 
+    /** 判断落这条边是否不会给对手留下三边格。调用前提：当前没有立即补盒的边。 */
+    private fun isSafe(mask: Long, owners: IntArray, e: Int): Boolean {
+        if ((mask and (1L shl e)) != 0L) return false
+        for (b in ADJ[e]) {
+            if (owners[b] != 0) continue
+            val cnt = java.lang.Long.bitCount(mask and BOX_MASKS[b])
+            if (cnt == 2) return false // 落子后变成三边格，白送对手
+        }
+        return true
+    }
+
+    private fun safeEdges(mask: Long, owners: IntArray): IntArray {
+        var arr = IntArray(8)
+        var n = 0
+        for (e in 0 until DotsBoxesRules.EDGES) {
+            if ((mask and (1L shl e)) != 0L) continue
+            if (gainedBy(mask, owners, e) > 0) continue
+            if (!isSafe(mask, owners, e)) continue
+            if (n == arr.size) arr = arr.copyOf(n * 2)
+            arr[n++] = e
+        }
+        return arr.copyOf(n)
+    }
+
+    private fun createdDegree3(mask: Long, owners: IntArray, e: Int): Int {
+        var c = 0
+        for (b in ADJ[e]) {
+            if (owners[b] != 0) continue
+            val cnt = java.lang.Long.bitCount(mask and BOX_MASKS[b])
+            if (cnt == 2) c++
+        }
+        return c
+    }
+
+    /** 从 firstEdge 开始吃盒，并贪心连续吃掉所有能立刻补完的盒；会复制 owners，不修改输入。 */
+    private fun simulateChainFast(maskIn: Long, ownersIn: IntArray, side: Int, firstEdge: Int): ChainOutcome {
+        val owners = ownersIn.copyOf()
+        var mask = maskIn
+        var total = 0
+        var edge = firstEdge
+        while (true) {
+            val nm = mask or (1L shl edge)
+            var g = 0
+            for (b in ADJ[edge]) {
+                if (owners[b] == 0 && (nm and BOX_MASKS[b]) == BOX_MASKS[b]) {
+                    owners[b] = side
+                    g++
+                }
+            }
+            if (g <= 0) break
+            mask = nm
+            total += g
+            var next = -1
+            var bestGain = 0
+            for (e in 0 until DotsBoxesRules.EDGES) {
+                if ((mask and (1L shl e)) != 0L) continue
+                val g2 = gainedBy(mask, owners, e)
+                if (g2 > bestGain) {
+                    bestGain = g2
+                    next = e
+                    if (g2 >= 2) break
+                }
+            }
+            if (next < 0 || bestGain <= 0) break
+            edge = next
+        }
+        return ChainOutcome(mask, owners, total)
+    }
+
+    private fun bestCaptureChain(mask: Long, owners: IntArray, side: Int): ChainOutcome? {
+        var best: ChainOutcome? = null
+        for (e in 0 until DotsBoxesRules.EDGES) {
+            if ((mask and (1L shl e)) != 0L) continue
+            if (gainedBy(mask, owners, e) <= 0) continue
+            val oc = simulateChainFast(mask, owners, side, e)
+            if (best == null || oc.gained > best.gained) best = oc
+        }
+        return best
+    }
+
+    // ---------- 残局精确求解：剩余边 ≤16 时用位掩码记忆化极小极大算出最优着法 ----------
     private fun endgameBestEdge(
         edgesIn: BooleanArray, side: Int, availCount: Int, level: Int, budgetMs: Long
     ): Int {
-        val threshold = when (level) { 0 -> 10; 2 -> 15; else -> 13 }
+        val threshold = when (level) { 0 -> 10; 2 -> 16; else -> 13 }
         if (availCount > threshold) return -1
-        val edges = edgesIn.copyOf()
+        val startMask = toMask(edgesIn)
         val memo = HashMap<Long, Int>(1 shl 15)
-        val deadline = System.nanoTime() + budgetMs.coerceAtLeast(60L) * 1_000_000L
+        val deadline = System.nanoTime() + budgetMs.coerceAtLeast(80L) * 1_000_000L
         var nodes = 0
-        fun maskOf(): Long {
-            var m = 0L
-            for (e in 0 until DotsBoxesRules.EDGES) if (edges[e]) m = m or (1L shl e)
-            return m
-        }
-        fun solve(turn: Int): Int {
+        val other = 3 - side
+        fun solve(mask: Long, turn: Int): Int {
             nodes++
             if ((nodes and 1023) == 0 && System.nanoTime() > deadline) throw EndgameAbort()
-            val key = maskOf() or (turn.toLong() shl 40)
+            val key = mask or (turn.toLong() shl 40)
             memo[key]?.let { return it }
-            var any = false
+            if (mask == FULL_MASK) {
+                memo[key] = 0
+                return 0
+            }
             var best = if (turn == side) -1000 else 1000
             for (e in 0 until DotsBoxesRules.EDGES) {
-                if (edges[e]) continue
-                any = true
-                edges[e] = true
-                val g = completedBy(edges, e)
+                if ((mask and (1L shl e)) != 0L) continue
+                val nm = mask or (1L shl e)
+                var g = 0
+                for (b in ADJ[e]) {
+                    if ((nm and BOX_MASKS[b]) == BOX_MASKS[b]) g++
+                }
                 val gain = if (turn == side) g else -g
-                val sc = gain + (if (g > 0) solve(turn) else solve(3 - turn))
-                edges[e] = false
+                val sc = gain + solve(nm, if (g > 0) turn else 3 - turn)
                 if (turn == side) { if (sc > best) best = sc } else { if (sc < best) best = sc }
             }
-            if (!any) best = 0
             memo[key] = best
             return best
         }
         return try {
-            var bestEdge = -1; var bestScore = Int.MIN_VALUE
+            var bestEdge = -1
+            var bestScore = Int.MIN_VALUE
             for (e in 0 until DotsBoxesRules.EDGES) {
-                if (edges[e]) continue
-                edges[e] = true
-                val g = completedBy(edges, e)
-                val sc = g + (if (g > 0) solve(side) else solve(3 - side))
-                edges[e] = false
+                if ((startMask and (1L shl e)) != 0L) continue
+                val nm = startMask or (1L shl e)
+                var g = 0
+                for (b in ADJ[e]) if ((nm and BOX_MASKS[b]) == BOX_MASKS[b]) g++
+                val sc = g + solve(nm, if (g > 0) side else other)
                 if (sc > bestScore) { bestScore = sc; bestEdge = e }
             }
             bestEdge
@@ -232,39 +263,117 @@ object DotsBoxesAi {
         }
     }
 
-    // ---------- 中局安全边：用安全边奇偶性 + 浅层博弈挑选控制权 ----------
-    private fun safeEdgeList(edges: BooleanArray, owners: IntArray, limit: Int = Int.MAX_VALUE): IntArray {
-        var arr = IntArray(8)
-        var n = 0
-        for (e in 0 until DotsBoxesRules.EDGES) {
-            if (edges[e]) continue
-            if (!isSafe(edges, owners, e)) continue
-            if (n == arr.size) arr = arr.copyOf(n * 2)
-            arr[n++] = e
-            if (n >= limit) break
+    // ---------- 中局：安全边奇偶控制 + 连吃链 + 被迫送盒递归评估 ----------
+    private fun safeLeaf(mask: Long, owners: IntArray, safeCount: Int, turn: Int, rootSide: Int): Int {
+        var sc = boxDiff(owners, rootSide) * 100
+        // 奇数条安全边时轮到的一方拿到最后一条安全边，把先送盒的苦差事丢给对手。
+        val adv = if ((safeCount and 1) == 1) 320 else -320
+        sc += if (turn == rootSide) adv else -adv
+        return sc
+    }
+
+    private fun orderSafeEdges(mask: Long, owners: IntArray, safe: IntArray): IntArray {
+        return safe.sortedByDescending { e ->
+            val nm = mask or (1L shl e)
+            val left = safeEdges(nm, owners).size
+            // 走完这条安全边后把偶数条安全边留给对手更有利；创造的二边格作为次级参考。
+            var sc = if ((left and 1) == 0) 1000 else 0
+            sc += createdDegree2Count(nm, owners) * 2
+            sc - e
+        }.toIntArray()
+    }
+
+    private fun createdDegree2Count(mask: Long, owners: IntArray): Int {
+        var c = 0
+        for (b in 0 until DotsBoxesRules.BOXES) {
+            if (owners[b] != 0) continue
+            if (java.lang.Long.bitCount(mask and BOX_MASKS[b]) == 2) c++
         }
-        return arr.copyOf(n)
+        return c
     }
 
-    /** 叶子评估：轮到 turn 走、还剩 safeCount 条安全边时，turn 是否掌握“最后一条安全边”的控制权。 */
-    private fun safeLeaf(safeCount: Int, turn: Int, rootSide: Int): Int {
-        // 只剩两条安全边时，最后一条会把控制权交给对方；数量为奇数对当前走子方有利，0 条则被迫先送盒
-        val adv = if ((safeCount and 1) == 1) 800 else -800
-        return if (turn == rootSide) adv else -adv
-    }
-
-    private fun safeLookahead(edges: BooleanArray, owners: IntArray, turn: Int, rootSide: Int, depth: Int): Int {
-        val safe = safeEdgeList(edges, owners)
-        if (safe.isEmpty()) return if (turn == rootSide) -900 else 900
-        if (depth <= 0) return safeLeaf(safe.size, turn, rootSide)
+    /** 无安全边时，当前方必须送盒：评估送哪条边、对手连吃后局面的净收益（rootSide 视角）。 */
+    private fun valueMustOpen(
+        mask: Long, owners: IntArray, turn: Int, rootSide: Int, depth: Int, ctx: SearchCtx
+    ): Int {
+        ctx.tick()
+        val opp = 3 - turn
         var best = if (turn == rootSide) Int.MIN_VALUE else Int.MAX_VALUE
-        for (e in safe) {
-            edges[e] = true
-            val sc = safeLookahead(edges, owners, 3 - turn, rootSide, depth - 1)
-            edges[e] = false
+        val candidates = ArrayList<Int>(DotsBoxesRules.EDGES)
+        val scored = ArrayList<Pair<Int, Int>>(DotsBoxesRules.EDGES)
+        for (e in 0 until DotsBoxesRules.EDGES) {
+            if ((mask and (1L shl e)) != 0L) continue
+            // 无立即补盒边，落子不会得分，只会制造三边格；优先尝试送盒最少的选择。
+            scored.add(e to createdDegree3(mask, owners, e))
+        }
+        scored.sortWith(compareBy<Pair<Int, Int>> { it.second }.thenBy { it.first })
+        if (depth <= 1) {
+            for ((e, _) in scored.take(8)) candidates.add(e)
+        } else {
+            for ((e, _) in scored) candidates.add(e)
+        }
+        for (e in candidates) {
+            if (ctx.timeUp()) throw Abort()
+            val nm = mask or (1L shl e)
+            val chain = bestCaptureChain(nm, owners, opp)
+            val afterMask = chain?.mask ?: nm
+            val afterOwners = chain?.owners ?: owners
+            val sc = if (depth <= 1) {
+                boxDiff(afterOwners, rootSide) * 100
+            } else {
+                // 对手连吃后仍是对手行动；若其没有后续可吃边，递归处理下一段安全边/再送盒。
+                valueState(afterMask, afterOwners, opp, rootSide, depth - 1, ctx)
+            }
             if (turn == rootSide) { if (sc > best) best = sc } else { if (sc < best) best = sc }
         }
+        if (best == Int.MIN_VALUE || best == Int.MAX_VALUE) return boxDiff(owners, rootSide) * 100
         return best
+    }
+
+    private fun valueState(
+        mask: Long, owners: IntArray, turn: Int, rootSide: Int, depth: Int, ctx: SearchCtx
+    ): Int {
+        ctx.tick()
+        if (mask == FULL_MASK) return boxDiff(owners, rootSide) * 100
+
+        // 1. 有能立刻补盒的边：先算最优连吃链，吃完仍由当前方行动。
+        val chain = bestCaptureChain(mask, owners, turn)
+        if (chain != null && chain.gained > 0) {
+            if (depth <= 0) return boxDiff(chain.owners, rootSide) * 100
+            return valueState(chain.mask, chain.owners, turn, rootSide, depth - 1, ctx)
+        }
+
+        // 2. 有安全边：极小化极大选择安全边，叶节点用安全边奇偶性评估。
+        val safe = safeEdges(mask, owners)
+        if (safe.isNotEmpty()) {
+            if (depth <= 0) return safeLeaf(mask, owners, safe.size, turn, rootSide)
+            val ordered = orderSafeEdges(mask, owners, safe)
+            val limit = if (depth >= 2) 6 else 5
+            val take = minOf(limit, ordered.size)
+            var best = if (turn == rootSide) Int.MIN_VALUE else Int.MAX_VALUE
+            for (i in 0 until take) {
+                val e = ordered[i]
+                val nm = mask or (1L shl e)
+                val sc = valueState(nm, owners, 3 - turn, rootSide, depth - 1, ctx)
+                if (turn == rootSide) { if (sc > best) best = sc } else { if (sc < best) best = sc }
+            }
+            return if (best == Int.MIN_VALUE || best == Int.MAX_VALUE) boxDiff(owners, rootSide) * 100 else best
+        }
+
+        // 3. 既无安全边又无立即得分边：必须送盒，给对手开连吃链。
+        return valueMustOpen(mask, owners, turn, rootSide, depth.coerceAtLeast(1), ctx)
+    }
+
+    private fun evalSacrificeAtRoot(
+        mask: Long, owners: IntArray, rootSide: Int, edge: Int, depth: Int, ctx: SearchCtx
+    ): Int {
+        val opp = 3 - rootSide
+        val nm = mask or (1L shl edge)
+        val chain = bestCaptureChain(nm, owners, opp)
+        val afterMask = chain?.mask ?: nm
+        val afterOwners = chain?.owners ?: owners
+        if (depth <= 1) return boxDiff(afterOwners, rootSide) * 100
+        return valueState(afterMask, afterOwners, opp, rootSide, depth - 1, ctx)
     }
 
     fun bestEdge(
@@ -273,60 +382,78 @@ object DotsBoxesAi {
     ): Int {
         val avail = DotsBoxesRules.availableEdges(edgesIn)
         if (avail.isEmpty()) return -1
+        val lv = level.coerceIn(0, 2)
+
         // 残局阶段：直接精确求解
-        val exact = endgameBestEdge(edgesIn, side, avail.size, level, budgetMs)
+        val exact = endgameBestEdge(edgesIn, side, avail.size, lv, budgetMs)
         if (exact >= 0) return exact
 
+        val mask = toMask(edgesIn)
+        val owners = ownersIn.copyOf()
+
         // 有可立即补盒的边：在能连吃的候选里挑吃最多的
-        var bestImmediate = -1; var bestImmediateGain = 0
+        var bestImmediate = -1
+        var bestImmediateGain = 0
         for (e in avail) {
-            if (DotsBoxesRules.boxesGainedBy(edgesIn, ownersIn, e) <= 0) continue
-            val ec = cloneEdges(edgesIn); val oc = cloneOwners(ownersIn)
-            val g = simulateChain(ec, oc, side, e)
-            if (g > bestImmediateGain) { bestImmediateGain = g; bestImmediate = e }
+            if (gainedBy(mask, owners, e) <= 0) continue
+            val oc = simulateChainFast(mask, owners, side, e)
+            if (oc.gained > bestImmediateGain) {
+                bestImmediateGain = oc.gained
+                bestImmediate = e
+            }
         }
         if (bestImmediate >= 0) return bestImmediate
 
-        // 没有立即得分：找安全边
-        val safe = safeEdgeList(edgesIn, ownersIn)
-        if (level <= 0) {
-            if (safe.isNotEmpty()) return safe[rng.nextInt(safe.size)]
-            // 只能牺牲：选对手连吃收益最小的边
-            var best = avail[0]; var minOpp = Int.MAX_VALUE
-            for (e in avail) {
-                val ec = cloneEdges(edgesIn); val oc = cloneOwners(ownersIn)
-                DotsBoxesRules.applyEdge(ec, oc, e, side)
-                val oppGain = bestChain(ec, oc, 3 - side)
-                if (oppGain < minOpp) { minOpp = oppGain; best = e }
-            }
-            return best
-        }
+        val safe = safeEdges(mask, owners)
         if (safe.isNotEmpty()) {
-            // 进阶/大师：安全边阶段用安全边奇偶性与浅层博弈挑出能逼对手先送盒的一步
-            val deadline = System.nanoTime() + budgetMs.coerceIn(80L, 1200L) * 1_000_000L
-            val lookDepth = if (level >= 2) 1 else 0
-            val ec = edgesIn.copyOf()
-            var best = safe[0]; var bestScore = Int.MIN_VALUE
-            for (e in safe) {
-                ec[e] = true
-                val sc = safeLookahead(ec, ownersIn, 3 - side, side, lookDepth)
-                ec[e] = false
-                val jitter = rng.nextInt(3)
-                if (sc + jitter > bestScore) { bestScore = sc + jitter; best = e }
-                if (System.nanoTime() > deadline) break
+            if (lv == 0) return safe[rng.nextInt(safe.size)]
+            val ordered = orderSafeEdges(mask, owners, safe)
+            val ctx = SearchCtx(System.nanoTime() + budgetMs.coerceIn(80L, 1500L) * 1_000_000L)
+            val rootLimit = if (lv >= 2) 24 else 18
+            val maxDepth = if (lv >= 2) 2 else 1
+            var best = ordered[0]
+            var bestScore = Int.MIN_VALUE
+            try {
+                for (e in ordered) {
+                    if (ctx.timeUp()) break
+                    // 安全边不会形成三边格/不会立即得分，owners 不变。
+                    val nm = mask or (1L shl e)
+                    val sc = valueState(nm, owners, 3 - side, side, maxDepth, ctx)
+                    if (sc > bestScore) { bestScore = sc; best = e }
+                }
+            } catch (_: Abort) {
+                // 保留已算完的最优安全边
             }
             return best
         }
-        // 没有安全边：只能牺牲，用连吃链评估挑损失最小的边
-        val deadline = System.nanoTime() + budgetMs.coerceIn(80L, 1200L) * 1_000_000L
-        val plies = if (level >= 2) 3 else 1
-        var best = avail[0]; var bestScore = Int.MIN_VALUE
-        for (e in avail) {
-            val ec = cloneEdges(edgesIn); val oc = cloneOwners(ownersIn)
-            DotsBoxesRules.applyEdge(ec, oc, e, side)
-            val score = lineValue(ec, oc, 3 - side, side, plies) + rng.nextInt(3)
-            if (score > bestScore) { bestScore = score; best = e }
-            if (System.nanoTime() > deadline && avail.size > 1) break
+
+        // 没有安全边：只能送盒，挑损失最小/后续最有利的边
+        if (lv == 0) {
+            var best = avail[0]
+            var bestDiff = Int.MIN_VALUE
+            for (e in avail) {
+                val nm = mask or (1L shl e)
+                val chain = bestCaptureChain(nm, owners, 3 - side)
+                val diff = boxDiff(chain?.owners ?: owners, side)
+                if (diff > bestDiff) { bestDiff = diff; best = e }
+            }
+            return best
+        }
+        val ctx = SearchCtx(System.nanoTime() + budgetMs.coerceIn(80L, 1500L) * 1_000_000L)
+        val depth = if (lv >= 2) 2 else 1
+        val scored = ArrayList<Pair<Int, Int>>(avail.size)
+        for (e in avail) scored.add(e to createdDegree3(mask, owners, e))
+        scored.sortWith(compareBy<Pair<Int, Int>> { it.second }.thenBy { it.first })
+        var best = scored[0].first
+        var bestScore = Int.MIN_VALUE
+        try {
+            for ((e, _) in scored) {
+                if (ctx.timeUp()) break
+                val sc = evalSacrificeAtRoot(mask, owners, side, e, depth, ctx)
+                if (sc > bestScore) { bestScore = sc; best = e }
+            }
+        } catch (_: Abort) {
+            // 保留已评估的最好牺牲边
         }
         return best
     }

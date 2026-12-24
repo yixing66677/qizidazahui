@@ -126,7 +126,7 @@ class BackgammonBoardView @JvmOverloads constructor(
         }
         // 骰子（中栏带底色，避免与三角形混在一起看不清）
         val diceText = if (g.dice.isEmpty()) "—" else g.dice.joinToString(" ")
-        val fullDice = "骰子: $diceText"
+        val fullDice = I18n.tr(context, "骰子: $diceText")
         val tw = textPaint.measureText(fullDice)
         diceRect.set(
             width / 2f - tw / 2f - d(7f), boardTop + half - d(11f),

@@ -460,7 +460,7 @@ class RiichiMahjongActivity : AppCompatActivity() {
             tile = if (game.drawn[0] >= 0) game.drawn[0] else hand.last()
             idx = hand.indexOfLast { it == tile }.let { if (it >= 0) it else hand.size - 1 }
         } else {
-            tile = MahjongTiles.chooseLocalDiscard(hand, game.melds[0].size, visibleCounts())
+            tile = MahjongTiles.chooseLocalDiscard(hand, game.melds[0].size, visibleCounts(), allowQuadAsTwoPairs = false)
             idx = hand.indexOf(tile).let { if (it >= 0) it else 0 }
         }
         selectedIndex = idx
@@ -624,16 +624,16 @@ class RiichiMahjongActivity : AppCompatActivity() {
                 if (game.riichiDeclared[seat]) continue
                 val hand = game.hands[seat]
                 val mc = game.melds[seat].size
-                val before = MahjongShanten.shanten(hand, mc)
+                val before = MahjongShanten.shanten(hand, mc, allowQuadAsTwoPairs = false)
                 if (canKan && game.wall.isNotEmpty()) {
                     val afterHand = handWithout(hand, tile, 3)
-                    val after = MahjongShanten.shanten(afterHand, mc + 1)
+                    val after = MahjongShanten.shanten(afterHand, mc + 1, allowQuadAsTwoPairs = false)
                     if (after <= before) claims.add(RiichiAiClaim(seat, "daiminkan", false, true, null))
                 }
                 if (canPon) {
                     val afterHand = handWithout(hand, tile, 2)
                     // 碰后还要打一张：用“碰完再打一张”的真实向听数判断，避免误判为白赚一向听。
-                    val after = MahjongShanten.bestShantenAfterDiscard(afterHand, mc + 1)
+                    val after = MahjongShanten.bestShantenAfterDiscard(afterHand, mc + 1, allowQuadAsTwoPairs = false)
                     if (after < before || (MahjongTiles.isTerminalOrHonor(tile) && after <= before)) {
                         claims.add(RiichiAiClaim(seat, "pon", true, false, null))
                     }
@@ -649,7 +649,7 @@ class RiichiMahjongActivity : AppCompatActivity() {
                             if (!rem.remove(t)) { ok = false; break }
                         }
                         if (!ok) continue
-                        val after = MahjongShanten.bestShantenAfterDiscard(rem, mc + 1)
+                        val after = MahjongShanten.bestShantenAfterDiscard(rem, mc + 1, allowQuadAsTwoPairs = false)
                         if (after < before && after < bestAfter) {
                             bestAfter = after
                             bestOpt = opt
@@ -713,7 +713,7 @@ class RiichiMahjongActivity : AppCompatActivity() {
             if (d in hand) return d
             return hand.lastOrNull() ?: 0
         }
-        return MahjongTiles.chooseLocalDiscard(hand, game.melds[seat].size, visibleCounts())
+        return MahjongTiles.chooseLocalDiscard(hand, game.melds[seat].size, visibleCounts(), allowQuadAsTwoPairs = false)
     }
 
     private suspend fun drive(gen: Int) {

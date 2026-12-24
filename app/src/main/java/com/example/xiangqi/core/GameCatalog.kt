@@ -53,6 +53,7 @@ object GameCatalog {
         // ===== 国际象棋变体（Fairy-Stockfish）=====
         GameInfo("atomic", "原子象棋", "Fairy-Stockfish", true, note = "吃子会爆炸，炸到自己王即负"),
         GameInfo("crazyhouse", "双狂象棋（疯狂象棋）", "Fairy-Stockfish", true, note = "Crazyhouse 两人版：吃子进俘虏口袋，可当回合空降；升变兵还原成兵，兵不可落底线"),
+        GameInfo("bughouse", "双盘搭档棋", "Fairy-Stockfish", true, true, note = "四人两盘团队棋：专属双棋盘界面，吃子传给搭档空投；任意一盘将死/困毙即整队定胜负"),
         GameInfo("antichess", "反象棋", "Fairy-Stockfish", true, note = "强制吃子，被吃光者胜"),
         GameInfo("threecheck", "三将棋", "Fairy-Stockfish", true, note = "将到对方王三次获胜"),
         GameInfo("kingofthehill", "占山为王", "Fairy-Stockfish", true, note = "王走到中心四格获胜"),
@@ -205,6 +206,7 @@ object GameCatalog {
 
     /** 非棋类的小众本地 AI 游戏（牌类与益智解谜），归入「其他游戏」。 */
     val casualGames: List<GameInfo> = listOf(
+        GameInfo("rubik3d", "3D 魔方（2～32 阶）", "OpenGL 3D", true, true, note = "2～32 阶经典 N×N 正方体魔方，实体塑料风格，支持拖动转层、缩放、随机打乱、提示与自动还原"),
         GameInfo("puzzle15", "数字华容道（3×3～8×8）", "内置本地 AI", true, true, note = "3×3～8×8 滑块拼图，小盘面精确求解，大盘面启发式提示与帮走"),
         GameInfo("sudoku", "数独", "内置本地 AI", true, true, note = "标准 9×9，候选数显示、唯一候选/隐性单数提示与回溯提示"),
         GameInfo("guandan", "掼蛋", "内置本地 AI", true, true, note = "两副牌 108 张组队，固定级牌 2，含连对/钢板/接风与双上单上结算"),

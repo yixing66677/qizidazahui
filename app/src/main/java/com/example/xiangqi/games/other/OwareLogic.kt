@@ -101,10 +101,26 @@ object OwareRules {
 object OwareAi {
     private const val INF = 1_000_000
     private class Abort : RuntimeException(null, null, false, false)
+    private data class Key(val lo: Long, val hi: Long)
+    private class Entry(val depth: Int, val score: Int, val flag: Int, val bestPit: Int)
 
-    /** 每次搜索独立上下文，避免提示与电脑同时搜索时共用 deadline/nodes。 */
+    private fun makeKey(board: IntArray, cap1: Int, cap2: Int, turn: Int): Key {
+        var lo = 0L
+        var hi = 0L
+        for (i in 0 until OwareRules.PITS) {
+            val v = board[i].coerceIn(0, 63).toLong()
+            if (i < 10) lo = lo or (v shl (i * 6)) else hi = hi or (v shl ((i - 10) * 6))
+        }
+        hi = hi or (cap1.coerceIn(0, 31).toLong() shl 12)
+        hi = hi or (cap2.coerceIn(0, 31).toLong() shl 17)
+        hi = hi or (turn.toLong() shl 22)
+        return Key(lo, hi)
+    }
+
+    /** 每次搜索独立上下文，避免提示与电脑同时搜索时共用 deadline/nodes/TT。 */
     private class Search(val deadlineNs: Long) {
         var nodes = 0
+        val table = HashMap<Key, Entry>(1 shl 13)
 
         private fun tick() {
             nodes++
@@ -113,19 +129,29 @@ object OwareAi {
 
         private fun evalFor(board: IntArray, cap1: Int, cap2: Int, rootSide: Int): Int {
             val t = OwareRules.totalScore(board, cap1, cap2)
-            var sc = if (rootSide == 1) t[0] - t[1] else t[1] - t[0]
-            // 对手半区的 2/3 子小坑是将来的吃子目标（加分）；己方半区的 2/3 子小坑容易被对手反吃（扣分）
+            var sc = if (rootSide == 1) (t[0] - t[1]) * 100 else (t[1] - t[0]) * 100
             val oppStart = OwareRules.pitStart(3 - rootSide)
             val myStart = OwareRules.pitStart(rootSide)
             var oppTargets = 0
             var myVuln = 0
+            var myMoves = 0
+            var oppMoves = 0
+            var oppHungry = 0
+            var myHungry = 0
             for (i in 0 until OwareRules.HALF) {
                 val ov = board[oppStart + i]
                 if (ov == 2 || ov == 3) oppTargets++
+                if (ov > 0) oppMoves++
+                if (ov == 1) oppHungry++
                 val mv = board[myStart + i]
                 if (mv == 2 || mv == 3) myVuln++
+                if (mv > 0) myMoves++
+                if (mv == 1) myHungry++
             }
-            sc += (oppTargets - myVuln) * 2
+            sc += (oppTargets - myVuln) * 18
+            sc += (myMoves - oppMoves) * 4
+            sc += (oppHungry - myHungry) * 3
+            // 对手半区大量种子但无法立即吃时，布局更分散的一方更灵活
             return sc
         }
 
@@ -137,38 +163,72 @@ object OwareAi {
             if (cap1 >= OwareRules.WIN_SEEDS) return if (rootSide == 1) INF else -INF
             if (cap2 >= OwareRules.WIN_SEEDS) return if (rootSide == 2) INF else -INF
             val legal = OwareRules.legalMoves(board, turn)
-            if (legal.isEmpty()) return evalFor(board, cap1, cap2, rootSide)
+            if (legal.isEmpty()) {
+                val t = OwareRules.totalScore(board, cap1, cap2)
+                return if (rootSide == 1) (t[0] - t[1]) * 100 else (t[1] - t[0]) * 100
+            }
             if (depth <= 0) return evalFor(board, cap1, cap2, rootSide)
+
+            val key = makeKey(board, cap1, cap2, turn)
+            val alpha = alpha0
+            var beta = beta0
+            val cached = table[key]
+            var ttMove = -1
+            if (cached != null) {
+                ttMove = cached.bestPit
+                if (cached.depth >= depth) {
+                    when (cached.flag) {
+                        0 -> return cached.score
+                        1 -> if (cached.score >= beta) return cached.score
+                        -1 -> if (cached.score <= alpha) return cached.score
+                    }
+                }
+            }
+
             val moves = ArrayList<Pair<Int, OwareRules.MoveResult>>(legal.size)
             for (pit in legal) {
-                val r = OwareRules.applyMove(board, pit, turn)
-                if (r != null) moves.add(pit to r)
+                val r = OwareRules.applyMove(board, pit, turn) ?: continue
+                moves.add(pit to r)
             }
-            moves.sortByDescending { it.second.gain }
-            var alpha = alpha0; var beta = beta0
+            if (moves.isEmpty()) return evalFor(board, cap1, cap2, rootSide)
+            moves.sortWith(compareByDescending<Pair<Int, OwareRules.MoveResult>> {
+                if (it.first == ttMove) 1_000_000 + it.second.gain else it.second.gain
+            })
+
+            var alphaCur = alpha
+            var betaCur = beta
+            var bestPit = moves[0].first
+            var best: Int
+            val origAlpha = alphaCur
+            val origBeta = betaCur
             if (turn == rootSide) {
-                var best = -INF
-                for ((_, r) in moves) {
+                best = -INF
+                for ((pit, r) in moves) {
                     val nc1 = cap1 + if (turn == 1) r.gain else 0
                     val nc2 = cap2 + if (turn == 2) r.gain else 0
-                    val sc = search(r.board, nc1, nc2, 3 - turn, depth - 1, alpha, beta, rootSide)
-                    if (sc > best) best = sc
-                    if (best > alpha) alpha = best
-                    if (alpha >= beta) break
+                    val sc = search(r.board, nc1, nc2, 3 - turn, depth - 1, alphaCur, betaCur, rootSide)
+                    if (sc > best) { best = sc; bestPit = pit }
+                    if (best > alphaCur) alphaCur = best
+                    if (alphaCur >= betaCur) break
                 }
-                return best
             } else {
-                var best = INF
-                for ((_, r) in moves) {
+                best = INF
+                for ((pit, r) in moves) {
                     val nc1 = cap1 + if (turn == 1) r.gain else 0
                     val nc2 = cap2 + if (turn == 2) r.gain else 0
-                    val sc = search(r.board, nc1, nc2, 3 - turn, depth - 1, alpha, beta, rootSide)
-                    if (sc < best) best = sc
-                    if (best < beta) beta = best
-                    if (alpha >= beta) break
+                    val sc = search(r.board, nc1, nc2, 3 - turn, depth - 1, alphaCur, betaCur, rootSide)
+                    if (sc < best) { best = sc; bestPit = pit }
+                    if (best < betaCur) betaCur = best
+                    if (alphaCur >= betaCur) break
                 }
-                return best
             }
+            val flag = when {
+                best <= origAlpha -> -1   // upper bound
+                best >= beta0 -> 1        // lower bound
+                else -> 0                 // exact
+            }
+            if (table.size < 300_000) table[key] = Entry(depth, best, flag, bestPit)
+            return best
         }
     }
 
@@ -179,11 +239,11 @@ object OwareAi {
         if (legal.isEmpty()) return -1
         val deadline = System.nanoTime() + budgetMs.coerceIn(80L, 1600L) * 1_000_000L
         val ctx = Search(deadline)
-        val maxDepth = when (level) { 0 -> 3; 2 -> 9; else -> 6 }
+        val maxDepth = when (level) { 0 -> 4; 2 -> 12; else -> 8 }
         var best = legal[0]
         try {
             for (depth in 1..maxDepth) {
-                var iterBest = legal[0]
+                var iterBest = best
                 var iterScore = -INF
                 var alpha = -INF
                 val starts = ArrayList<Pair<Int, OwareRules.MoveResult>>(legal.size)
@@ -191,7 +251,9 @@ object OwareAi {
                     val r = OwareRules.applyMove(board, pit, side) ?: continue
                     starts.add(pit to r)
                 }
-                starts.sortByDescending { it.second.gain }
+                starts.sortWith(compareByDescending<Pair<Int, OwareRules.MoveResult>> {
+                    if (it.first == best) 1_000_000 + it.second.gain else it.second.gain
+                })
                 for ((pit, r) in starts) {
                     val nc1 = cap1 + if (side == 1) r.gain else 0
                     val nc2 = cap2 + if (side == 2) r.gain else 0
@@ -201,7 +263,7 @@ object OwareAi {
                 }
                 best = iterBest
                 if (System.nanoTime() >= deadline) break
-                if (iterScore >= OwareRules.TOTAL_SEEDS) break
+                if (iterScore >= INF - 10) break
             }
         } catch (_: Abort) {
             // 保留上一层完整迭代结果

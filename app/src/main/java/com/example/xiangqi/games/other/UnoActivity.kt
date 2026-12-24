@@ -445,7 +445,11 @@ class UnoActivity : AppCompatActivity() {
                 Toast.LENGTH_LONG
             ).show(); return
         }
-        val d = UnoAi.decide(hands[0], topCard(), currentColor, 1, rng, hands[UnoRules.nextSeat(0, direction, 1)].size)
+        val d = UnoAi.decide(
+            hands[0], topCard(), currentColor, 1, rng,
+            hands[UnoRules.nextSeat(0, direction, 1)].size,
+            IntArray(4) { hands[it].size }, direction, 0
+        )
         val card = d.card?.takeIf { c -> playable.any { it.id == c.id } } ?: playable[0]
         selectedId = card.id
         renderHand(); updateStatusOnly()
@@ -467,8 +471,10 @@ class UnoActivity : AppCompatActivity() {
                     val snapColor = currentColor
                     val lvl = cfg.aiLevel
                     val victimCards = hands[UnoRules.nextSeat(seat, direction, 1)].size
+                    val sizesSnap = IntArray(4) { hands[it].size }
+                    val dirSnap = direction
                     val dec = withContext(Dispatchers.Default) {
-                        UnoAi.decide(snapHand, snapTop, snapColor, lvl, Random(g.toLong() * 131L + seat), victimCards)
+                        UnoAi.decide(snapHand, snapTop, snapColor, lvl, Random(g.toLong() * 131L + seat), victimCards, sizesSnap, dirSnap, seat)
                     }
                     delay(400L)
                     if (g != aiGen || over || turn != seat) break
@@ -480,7 +486,8 @@ class UnoActivity : AppCompatActivity() {
                         if (cfg.drawPlayAfterDraw && drawn != null && UnoRules.canPlay(drawn, topCard(), currentColor)) {
                             val d2 = UnoAi.decide(
                                 hands[seat].toList(), topCard(), currentColor, lvl,
-                                Random(g.toLong() * 173L + seat), victimCards
+                                Random(g.toLong() * 173L + seat), victimCards,
+                                IntArray(4) { hands[it].size }, direction, seat
                             )
                             if (d2.card != null) {
                                 playCard(seat, d2.card, d2.color)

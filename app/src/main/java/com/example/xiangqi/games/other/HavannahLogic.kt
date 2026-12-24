@@ -157,6 +157,43 @@ object HavannahAi {
         var visits = 0
         var winsRoot = 0.0
         var terminalWinner = 0 // 0 未终局；非 0 为终局胜者；3 表示满盘平局
+        var prior = 0.0
+    }
+
+    /** 局部先验：贴近己方棋群/形成厚势、靠近中心优先，减少 MCTS 早期乱走。 */
+    private fun localPrior(board: IntArray, m: Int, side: Int): Double {
+        val opp = 3 - side
+        var own = 0
+        var oppN = 0
+        for (nb in HavannahRules.NEIGHBORS[m]) {
+            val v = board[nb]
+            if (v == side) own++ else if (v == opp) oppN++
+        }
+        val c = HavannahRules.CELLS[m]
+        val dist = kotlin.math.abs(c.q) + kotlin.math.abs(c.r)
+        val center = (4 - dist).coerceAtLeast(0) / 4.0
+        var p = own * 1.05 + own * own * 0.45 - oppN * 0.16 + center * 0.35
+        if (own + oppN > 0) p += 0.40
+        return (p / 7.0).coerceIn(0.0, 1.0)
+    }
+
+    /** 找一个同时制造两个不同一步制胜点的落点；对手无立即胜点时等于锁定下一回合胜局。 */
+    private fun findDoubleThreat(board: IntArray, side: Int, empties: List<Int>): Int {
+        val work = board.copyOf()
+        for (m in empties) {
+            if (work[m] != 0) continue
+            work[m] = side
+            var wins = 0
+            for (e in empties) {
+                if (work[e] != 0) continue
+                work[e] = side
+                if (HavannahRules.hasWon(work, side)) wins++
+                work[e] = 0
+                if (wins >= 2) { work[m] = 0; return m }
+            }
+            work[m] = 0
+        }
+        return -1
     }
 
     private const val C_UCT = 1.15
@@ -197,6 +234,10 @@ object HavannahAi {
         }
         if (HavannahRules.isEmptyBoard(board)) return HavannahRules.CENTER
         if (empties.size == 1) return empties[0]
+        if (level >= 1) {
+            val doubleThreat = findDoubleThreat(board, side, empties)
+            if (doubleThreat >= 0) return doubleThreat
+        }
         if (level <= 0) {
             // 入门：优先贴着已有棋子、其次靠中心
             var best = empties[0]; var bestScore = -1e9f
@@ -216,11 +257,8 @@ object HavannahAi {
             else -> budgetMs.coerceIn(200L, 650L)
         }
         val deadline = System.nanoTime() + budget * 1_000_000L
-        val rootOrder = empties.toIntArray()
-        for (i in rootOrder.size - 1 downTo 1) {
-            val j = rng.nextInt(i + 1)
-            val t = rootOrder[i]; rootOrder[i] = rootOrder[j]; rootOrder[j] = t
-        }
+        // 按先验升序排列，nextUntried 从尾部弹出，优先展开高先验落点。
+        val rootOrder = empties.shuffled(rng).sortedBy { localPrior(board, it, side) }.toIntArray()
         val root = Node(-1, null, side, rootOrder, rootOrder.size - 1)
         var sim = 0
         while (true) {
@@ -255,7 +293,7 @@ object HavannahAi {
                 val v = c.visits.coerceAtLeast(1)
                 val exploit = c.winsRoot / v
                 val explore = C_UCT * sqrt(logN / v)
-                val score = exploit + explore
+                val score = exploit + explore + (if (maximize) 0.30 * c.prior else -0.30 * c.prior)
                 if ((maximize && score > bestScore) || (!maximize && score < bestScore)) {
                     bestScore = score; bestChild = c
                 }
@@ -271,6 +309,7 @@ object HavannahAi {
             // 2. 扩展
             val mv = node.untried[node.nextUntried--]
             val mover = node.toMove
+            val prior = localPrior(b, mv, mover)
             b[mv] = mover
             val win = HavannahRules.hasWon(b, mover)
             val full = !win && b.none { it == 0 }
@@ -280,6 +319,7 @@ object HavannahAi {
                 val order = shuffledEmpties(b, rng)
                 Node(mv, node, 3 - mover, order, order.size - 1)
             }
+            child.prior = prior
             node.children.add(child)
             node = child
             if (win) {
@@ -325,7 +365,7 @@ object HavannahAi {
                 if (own + opp == 0) continue
                 val c = HavannahRules.CELLS[i]
                 val centerBonus = (4 - (kotlin.math.abs(c.q) + kotlin.math.abs(c.r))).coerceAtLeast(0) / 2
-                val w = 1 + own * 4 + opp + centerBonus
+                val w = 1 + own * 4 + own * own * 2 + opp * 2 + centerBonus
                 cand[cnt] = i
                 weights[i] = w
                 totalW += w

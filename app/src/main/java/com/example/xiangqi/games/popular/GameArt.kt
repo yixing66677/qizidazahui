@@ -125,13 +125,13 @@ class CardArtView(context: Context) : View(context) {
         this.suit = suit
         this.selected = selected
         this.faceDown = false
-        contentDescription = GameArt.cardLabel(rank, suit) + if (selected) "，已选中" else ""
+        contentDescription = I18n.tr(context, GameArt.cardLabel(rank, suit) + if (selected) "，已选中" else "")
         invalidate()
     }
 
     fun setFaceDown(down: Boolean) {
         faceDown = down
-        contentDescription = if (down) "暗牌" else GameArt.cardLabel(rank, suit)
+        contentDescription = I18n.tr(context, if (down) "暗牌" else GameArt.cardLabel(rank, suit))
         invalidate()
     }
 
@@ -290,7 +290,7 @@ class MahjongTileView(context: Context) : View(context) {
     fun setTile(tile: Int, selected: Boolean = false) {
         this.tile = tile
         this.selected = selected
-        contentDescription = MahjongRules.tileName(tile) + if (selected) "，已选中" else ""
+        contentDescription = I18n.tr(context, MahjongRules.tileName(tile) + if (selected) "，已选中" else "")
         invalidate()
     }
 

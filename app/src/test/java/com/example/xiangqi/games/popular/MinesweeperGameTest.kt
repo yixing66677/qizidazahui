@@ -155,4 +155,44 @@ class MinesweeperGameTest {
         assertTrue(g.toggleFlag(0, 0))  // 取消插旗返还旗数
         assertEquals(1, g.flagsLeft)
     }
+
+    @Test
+    fun loadStateIsTransactionalAndRejectsInconsistentCounts() {
+        val g = MinesweeperGame(3, 3, 1)
+        g.loadLayoutForTest(listOf("*..", "...", "..."))
+        assertTrue(g.tap(1, 1))
+        assertTrue(g.toggleFlag(0, 0))
+        val good = g.saveState()
+
+        val restored = MinesweeperGame(3, 3, 1)
+        assertTrue(restored.loadState(good))
+        assertEquals(good, restored.saveState())
+
+        // 目标对局已有自己的合法状态；坏存档失败后不得被部分写入污染
+        val h = MinesweeperGame(3, 3, 1)
+        h.loadLayoutForTest(listOf("...", ".*.", "..."))
+        assertTrue(h.tap(0, 0, Random(3)))
+        val before = h.saveState()
+        val parts = good.split("|").toMutableList()
+
+        // 第一张雷图合法、第二张翻开图在写入一行后遇到坏字符：旧实现会先改掉 mine 再失败
+        val badRevealed = parts.toMutableList().also { it[8] = "000/X00/000" }.joinToString("|")
+        assertFalse(h.loadState(badRevealed))
+        assertEquals("坏存档不应污染当前对局", before, h.saveState())
+
+        // 胜利但未结束
+        val wonNotEnded = parts.toMutableList().also { it[1] = "0"; it[2] = "1" }.joinToString("|")
+        assertFalse(h.loadState(wonNotEnded))
+        assertEquals(before, h.saveState())
+
+        // 已翻开安全格计数与盘面不符
+        val badRevealedCount = parts.toMutableList().also { it[3] = "2" }.joinToString("|")
+        assertFalse(h.loadState(badRevealedCount))
+        assertEquals(before, h.saveState())
+
+        // 剩余旗数与已插旗数不一致
+        val badFlagsLeft = parts.toMutableList().also { it[4] = "1" }.joinToString("|")
+        assertFalse(h.loadState(badFlagsLeft))
+        assertEquals(before, h.saveState())
+    }
 }

@@ -228,11 +228,34 @@ class MahjongActivity : AppCompatActivity() {
     }
 
     private fun onKongClick() {
-        if (game.phase != 1 || !game.awaitHumanClaim || !game.claimKong) return
-        game.humanKong()
-        selectedIndex = null
-        refreshAll()
-        if (game.phase == 2) handleEnd()
+        if (game.phase != 1) return
+        if (game.awaitHumanClaim) {
+            if (!game.claimKong) return
+            game.humanKong()
+            selectedIndex = null
+            refreshAll()
+            if (game.phase == 2) handleEnd()
+            return
+        }
+        if (!game.humanMustDiscard || !game.humanCanSelfKong) return
+        val options = game.humanSelfKongOptions()
+        if (options.isEmpty()) { toast("没有可杠的牌"); return }
+        fun choose(opt: MahjongKongOption) {
+            game.humanSelfKong(opt.tile)
+            selectedIndex = null
+            refreshAll()
+            if (game.phase == 2) handleEnd()
+        }
+        if (options.size == 1) {
+            choose(options[0])
+        } else {
+            val labels = options.map {
+                (if (it.added) "加杠 " else "暗杠 ") + MahjongRules.tileName(it.tile)
+            }.toTypedArray()
+            AlertDialog.Builder(this).setTitle("选择杠牌").setItems(labels) { _, which ->
+                choose(options[which])
+            }.show()
+        }
     }
 
     private fun onWinClick() {
@@ -255,14 +278,34 @@ class MahjongActivity : AppCompatActivity() {
         return v
     }
 
+    private fun mahjongContext(seat: Int): MahjongContext = MahjongContext(
+        seat = seat,
+        rivers = (0..3).map { ArrayList(game.rivers[it]) },
+        melds = (0..3).map { s -> game.melds[s].map { ArrayList(it) } },
+        wallRemaining = game.wall.size,
+        closedSeats = (0..3).map { !game.everOpenMeld[it] }
+    )
+
     private fun onHintClick() {
         if (game.phase != 1) { toast("本局已结束，点「重开」再来一局"); return }
         if (game.awaitHumanClaim) {
+            val tile = game.lastDiscard
+            val claim = MahjongAi.chooseClaim(
+                hand = game.hands[0],
+                meldCount = game.melds[0].size,
+                tile = tile,
+                canPong = game.claimPong,
+                canKong = game.claimKong,
+                chiOptions = game.claimChiOptions,
+                visible = visibleCounts(),
+                context = mahjongContext(0)
+            )
             val rec = when {
                 game.claimWin -> "胡（接炮）"
-                game.claimKong -> "杠"
-                game.claimPong -> "碰"
-                game.claimChiOptions.isNotEmpty() -> "吃"
+                claim.action == MahjongClaimAction.KONG && game.claimKong -> "杠"
+                claim.action == MahjongClaimAction.PONG && game.claimPong -> "碰"
+                claim.action == MahjongClaimAction.CHI && claim.chiOption != null && game.claimChiOptions.isNotEmpty() ->
+                    "吃（${claim.chiOption.joinToString(" ") { MahjongRules.tileName(it) }}）"
                 else -> "过"
             }
             val msg = "提示：建议选「$rec」"
@@ -279,7 +322,7 @@ class MahjongActivity : AppCompatActivity() {
         }
         val hand = game.hands[0]
         if (hand.isEmpty()) return
-        val tile = MahjongRules.aiChooseDiscard(hand, game.melds[0].size, visibleCounts())
+        val tile = MahjongAi.chooseDiscard(hand, game.melds[0].size, visibleCounts(), mahjongContext(0))
         var idx = hand.indexOf(tile)
         if (idx < 0) idx = 0
         selectedIndex = idx
@@ -314,7 +357,9 @@ class MahjongActivity : AppCompatActivity() {
                     for (t in game.rivers[s]) visible[t]++
                     for (m in game.melds[s]) for (t in m) visible[t]++
                 }
-                val tile = MahjongRules.aiChooseDiscard(game.hands[seat], game.melds[seat].size, visible)
+                val tile = MahjongAi.chooseDiscard(
+                    game.hands[seat], game.melds[seat].size, visible, mahjongContext(seat)
+                )
                 game.aiDiscard(seat, tile)
                 refreshAll()
                 if (game.phase == 2 || game.awaitHumanClaim) break
@@ -369,7 +414,12 @@ class MahjongActivity : AppCompatActivity() {
                 opts.add("过")
                 "你可以对 ${MahjongRules.tileName(game.lastDiscard)} 操作：${opts.joinToString(" / ")}"
             }
-            game.humanMustDiscard -> if (game.humanCanSelfWin) "你可以按「胡」自摸，或选一张牌打出" else "轮到你出牌：点选一张牌后按「打出」"
+            game.humanMustDiscard -> when {
+                game.humanCanSelfWin -> "你可以按「胡」自摸，或选一张牌打出"
+                game.humanCanSelfKong && game.humanSelfKongOptions().isNotEmpty() ->
+                    "轮到你出牌：可点「杠」暗杠/加杠，或点选一张牌后按「打出」"
+                else -> "轮到你出牌：点选一张牌后按「打出」"
+            }
             else -> "${seatName(game.current)} 思考中…"
         }
 
@@ -380,7 +430,11 @@ class MahjongActivity : AppCompatActivity() {
         btnDiscard.isEnabled = active && selectedIndex != null
         btnChi.isEnabled = game.phase == 1 && game.awaitHumanClaim && game.claimChiOptions.isNotEmpty()
         btnPong.isEnabled = game.phase == 1 && game.awaitHumanClaim && game.claimPong
-        btnKong.isEnabled = game.phase == 1 && game.awaitHumanClaim && game.claimKong
+        btnKong.isEnabled = game.phase == 1 && (
+            (game.awaitHumanClaim && game.claimKong) ||
+                (game.humanMustDiscard && !game.awaitHumanClaim && game.humanCanSelfKong &&
+                    game.humanSelfKongOptions().isNotEmpty())
+            )
         btnWin.isEnabled = game.phase == 1 && ((game.awaitHumanClaim && game.claimWin) ||
             (!game.awaitHumanClaim && game.humanCanSelfWin && game.humanMustDiscard))
         btnSkip.isEnabled = game.phase == 1 && game.awaitHumanClaim

@@ -13,22 +13,30 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.lifecycleScope
 import com.example.xiangqi.DialogManager
+import com.example.xiangqi.EngineLevel
 import com.example.xiangqi.MenuAction
 import com.example.xiangqi.OptionRow
 import com.example.xiangqi.R
 import com.example.xiangqi.core.engine.EngineProcess
+import com.example.xiangqi.core.engine.EngineRuntime
 import com.example.xiangqi.core.engine.PlayLevel
 import com.example.xiangqi.core.GameSaves
 import com.example.xiangqi.core.GameStore
 import com.example.xiangqi.core.engine.UciEngine
 import com.example.xiangqi.labelForDepth
+import com.example.xiangqi.online.OnlineGame
+import com.example.xiangqi.online.OnlineGameController
+import com.example.xiangqi.online.OnlineSession
 import kotlinx.coroutines.launch
 
 /**
- * 将棋主界面：ShogiBoardView(含持子盘) + ShogiGameManager + YaneuraOu(UciEngine, USI) + DialogManager。
+ * 将棋主界面：ShogiBoardView(含持子盘) + ShogiGameManager + 引擎(UciEngine, USI) + DialogManager。
+ * ARM64 使用 YaneuraOu；x86_64 使用 Fairy-Stockfish + 将棋 NNUE 权重。
  * 交互：点己方棋子→高亮合法点→点目标(可选成子弹框)；点持子→打入；电脑走子/提示用引擎。
  */
 class ShogiActivity : AppCompatActivity() {
+
+    private val useFairyX86 = EngineRuntime.isX86()
 
     private lateinit var boardView: ShogiBoardView
     private lateinit var overlayContainer: FrameLayout
@@ -47,6 +55,8 @@ class ShogiActivity : AppCompatActivity() {
     private var generation = 0
     private var selected: IntArray? = null
     private var selectedHand: Char = ' '
+    private var onlineMode = false
+    private var onlineController: OnlineGameController? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -65,19 +75,36 @@ class ShogiActivity : AppCompatActivity() {
         editBarScroll = findViewById(R.id.editBarScroll)
         editBar = findViewById(R.id.editBar)
 
-        engine = UciEngine(
-            applicationContext,
-            EngineProcess(
-                "libyaneuraou.so",
-                listOf("eval/nn.bin", "eval/eval_options.txt"),
-                "shogi"
-            ),
-            positionCmd = "sfen",
-            logTag = "ShogiEngine",
-            usi = true,
-            evalDir = "eval",
-            remoteEngine = "yaneuraou"
-        )
+        engine = if (useFairyX86) {
+            UciEngine(
+                applicationContext,
+                EngineProcess(
+                    EngineRuntime.FAIRY_LIB,
+                    listOf(EngineRuntime.SHOGI_NNUE_ASSET),
+                    EngineRuntime.SHOGI_X86_FAIRY_DIR
+                ),
+                variant = "shogi",
+                evalFile = EngineRuntime.SHOGI_NNUE_ASSET,
+                positionCmd = "sfen",
+                logTag = "ShogiEngine",
+                usi = true,
+                remoteEngine = "yaneuraou"
+            )
+        } else {
+            UciEngine(
+                applicationContext,
+                EngineProcess(
+                    "libyaneuraou.so",
+                    listOf("eval/nn.bin", "eval/eval_options.txt"),
+                    "shogi"
+                ),
+                positionCmd = "sfen",
+                logTag = "ShogiEngine",
+                usi = true,
+                evalDir = "eval",
+                remoteEngine = "yaneuraou"
+            )
+        }
         dialogs = DialogManager(this, overlayContainer)
         overlayContainer.isClickable = true
         overlayContainer.setOnClickListener { dialogs.back() }
@@ -86,16 +113,29 @@ class ShogiActivity : AppCompatActivity() {
         boardView.onCellTap = { r, c -> onCellTap(r, c) }
         boardView.onHandTap = { piece, sente -> onHandTap(piece, sente) }
 
-        boardView.flipped = getSharedPreferences("shogi", MODE_PRIVATE).getBoolean("flipped", false)
-        val saved = GameStore.get(this, "shogi")
-        if (saved == null || !game.loadState(saved)) game.reset()
+        onlineMode = OnlineSession.isOnlineIntent(intent)
+        boardView.flipped = false
+        if (onlineMode) {
+            val myFirst = intent.getBooleanExtra(OnlineSession.EXTRA_MY_FIRST, true)
+            game.senteIsComputer = false
+            game.goteIsComputer = false
+            game.hintDepth = intent.getIntExtra(OnlineSession.EXTRA_HINT_DEPTH, EngineLevel.ADVANCED.depth)
+            game.editMode = false
+            game.reset()
+            boardView.flipped = !myFirst
+        } else {
+            boardView.flipped = getSharedPreferences("shogi", MODE_PRIVATE).getBoolean("flipped", false)
+            val saved = GameStore.get(this, "shogi")
+            if (saved == null || !game.loadState(saved)) game.reset()
+        }
         boardView.state = game.state
 
         setupButtons()
+        if (onlineMode) setupOnline()
 
         lifecycleScope.launch {
             engine.start()
-            if (!engine.isRunning()) toast("YaneuraOu 引擎启动失败")
+            if (!engine.isRunning()) toast(if (useFairyX86) "Fairy 引擎启动失败" else "YaneuraOu 引擎启动失败")
         }
     }
 
@@ -111,9 +151,68 @@ class ShogiActivity : AppCompatActivity() {
         refreshBoard()
     }
 
+    // ---------------- 联机模式 ----------------
+
+    private fun setupOnline() {
+        val first = intent.getBooleanExtra(OnlineSession.EXTRA_MY_FIRST, true)
+        val ctrl = OnlineGameController(
+            activity = this,
+            dialogs = dialogs,
+            kind = OnlineGame.SHOGI,
+            initialFirst = first,
+            getHintDepth = { game.hintDepth },
+            setHintDepth = { game.hintDepth = it },
+            getState = { game.saveState() },
+            applySnapshot = { s ->
+                game.loadState(s)
+                game.senteIsComputer = false
+                game.goteIsComputer = false
+                game.editMode = false
+                editBarScroll.visibility = android.view.View.GONE
+                clearSelection()
+                refreshBoard()
+            },
+            afterSnapshotApplied = { checkOnlineResult() },
+            isMyTurn = { onlineController?.meFirst?.let { game.isSenteTurn() == it } ?: false },
+            canUndo = { game.canUndo() },
+            performHint = { runHintNow() },
+            performUndoSteps = { },
+            resumeDeadPhase = { },
+            isDeadPhase = { false },
+            resetGame = { depth, myFirst ->
+                cancelThinking()
+                game.hintDepth = depth
+                game.senteIsComputer = false
+                game.goteIsComputer = false
+                game.editMode = false
+                editBarScroll.visibility = android.view.View.GONE
+                game.reset()
+                clearSelection()
+                boardView.flipped = !myFirst
+                refreshBoard()
+            },
+            flipBoard = { boardView.flipped = !boardView.flipped },
+            showRecord = { showRecordText() },
+            showAbout = { showAbout() },
+            exitApp = { doExit() },
+            onLeaveMatch = { finish() }
+        )
+        onlineController = ctrl
+        ctrl.start()
+    }
+
+    private fun checkOnlineResult() {
+        val r = game.result()
+        if (r != ShogiResult.Playing) handleResult(r)
+    }
+
     // ---------------- 弹窗 ----------------
 
     private fun showNewGameDialog() {
+        if (onlineMode) {
+            onlineController?.showNewGamePanel()
+            return
+        }
         val rows = listOf(
             OptionRow(getString(R.string.opt_sente), listOf(getString(R.string.opt_player), getString(R.string.opt_computer)), if (game.senteIsComputer) 1 else 0),
             OptionRow(getString(R.string.opt_gote), listOf(getString(R.string.opt_player), getString(R.string.opt_computer)), if (game.goteIsComputer) 1 else 0),
@@ -143,6 +242,10 @@ class ShogiActivity : AppCompatActivity() {
     }
 
     private fun showSettingsDialog() {
+        if (onlineMode) {
+            onlineController?.showSettingsPanel()
+            return
+        }
         val rows = listOf(
             OptionRow(getString(R.string.opt_sente), listOf(getString(R.string.opt_player), getString(R.string.opt_computer)), if (game.senteIsComputer) 1 else 0),
             OptionRow(getString(R.string.opt_gote), listOf(getString(R.string.opt_player), getString(R.string.opt_computer)), if (game.goteIsComputer) 1 else 0),
@@ -169,7 +272,13 @@ class ShogiActivity : AppCompatActivity() {
         }
     }
 
-    private fun showMenuDialog() = dialogs.showMenuPanel { handleMenuAction(it) }
+    private fun showMenuDialog() {
+        if (onlineMode) {
+            onlineController?.showMenu()
+            return
+        }
+        dialogs.showMenuPanel { handleMenuAction(it) }
+    }
 
     private fun handleMenuAction(action: MenuAction) {
         when (action) {
@@ -238,11 +347,14 @@ class ShogiActivity : AppCompatActivity() {
     }
 
     private fun showAbout() {
+        val engineFamily = if (useFairyX86) "Fairy-Stockfish" else "YaneuraOu"
+        val evalDesc = if (useFairyX86) "将棋评估：shogi-9ab5e57f31d0 (NNUE)" else "评估函数：水匠5 (NNUE)"
         val info = buildString {
             appendLine("日本将棋（将棋）")
             appendLine("引擎：${engine.engineName()}，协议 USI（将棋专用）")
             appendLine("引擎进程：${if (engine.isRunning()) "运行中" else "未运行"}")
-            appendLine("YaneuraOu 为 GPLv3 开源引擎，评估函数：水匠5 (NNUE)，仅供学习自用。")
+            appendLine("$engineFamily 为 GPLv3 开源引擎，$evalDesc，仅供学习自用。")
+            appendLine("棋子素材：Kadagaden/shogi-pieces（CC BY 4.0）")
         }
         dialogs.showTextPanel(getString(R.string.menu_about), info)
     }
@@ -254,6 +366,10 @@ class ShogiActivity : AppCompatActivity() {
     }
 
     private fun onUndo() {
+        if (onlineMode) {
+            if (!busy) onlineController?.requestUndo()
+            return
+        }
         if (busy || game.editMode) return
         if (!game.canUndo()) { toast("没有可悔棋的着法"); return }
         clearSelection()
@@ -262,8 +378,17 @@ class ShogiActivity : AppCompatActivity() {
     }
 
     private fun onHint() {
+        if (onlineMode) {
+            if (!busy) onlineController?.requestHint()
+            return
+        }
         if (busy || game.editMode) return
         if (game.isComputerTurn()) { toast("轮到电脑，无需提示"); return }
+        runHintNow()
+    }
+
+    private fun runHintNow() {
+        if (busy || game.editMode) return
         if (game.result() != ShogiResult.Playing) return
         lifecycleScope.launch {
             val gen = generation
@@ -275,14 +400,16 @@ class ShogiActivity : AppCompatActivity() {
             if (m == null) { toast("暂无提示"); return@launch }
             if (!game.play(m)) { toast("引擎提示着法不符合当前规则"); return@launch }
             toast("提示：${ShogiRule.moveToUci(m)}")
-            clearSelection()
-            refreshBoard()
-            runComputerIfNeeded()
+            afterHumanMove()
         }
     }
 
     private fun onBack() {
         if (dialogs.back()) return
+        if (onlineMode) {
+            onlineController?.confirmLeave()
+            return
+        }
         if (game.editMode) {
             exitEditMode(cancel = true)
             runComputerIfNeeded()
@@ -299,6 +426,14 @@ class ShogiActivity : AppCompatActivity() {
             return
         }
         if (busy) return
+        if (onlineMode) {
+            val c = onlineController ?: return
+            if (c.isEnded()) { toast("本局已结束，可点击新局再来一盘"); return }
+            if (c.isBusyWaiting()) return
+            if (!(c.meFirst && game.isSenteTurn() || !c.meFirst && !game.isSenteTurn())) {
+                toast("还没轮到你走棋"); return
+            }
+        }
         if (game.result() != ShogiResult.Playing) return
         if (game.isComputerTurn()) return
 
@@ -333,6 +468,14 @@ class ShogiActivity : AppCompatActivity() {
 
     private fun onHandTap(piece: Char, sente: Boolean) {
         if (busy || game.editMode) return
+        if (onlineMode) {
+            val c = onlineController ?: return
+            if (c.isEnded()) { toast("本局已结束，可点击新局再来一盘"); return }
+            if (c.isBusyWaiting()) return
+            if (!(c.meFirst && game.isSenteTurn() || !c.meFirst && !game.isSenteTurn())) {
+                toast("还没轮到你走棋"); return
+            }
+        }
         if (game.result() != ShogiResult.Playing) return
         if (game.isComputerTurn()) return
         if (sente != game.state.senteToMove) return
@@ -361,6 +504,14 @@ class ShogiActivity : AppCompatActivity() {
         clearSelection()
         refreshBoard()
         val result = game.result()
+        if (onlineMode) {
+            onlineController?.onLocalStateChanged()
+            if (result != ShogiResult.Playing) {
+                onlineController?.markEnded()
+                handleResult(result)
+            }
+            return
+        }
         if (result != ShogiResult.Playing) handleResult(result) else runComputerIfNeeded()
     }
 
@@ -372,6 +523,7 @@ class ShogiActivity : AppCompatActivity() {
     // ---------------- 电脑走棋 ----------------
 
     private fun runComputerIfNeeded() {
+        if (onlineMode) return
         if (busy || game.editMode) return
         if (game.result() != ShogiResult.Playing) { handleResult(game.result()); return }
         if (!game.isComputerTurn()) return
@@ -398,6 +550,8 @@ class ShogiActivity : AppCompatActivity() {
     }
 
     private fun handleResult(result: ShogiResult) {
+        if (result == ShogiResult.Playing) return
+        if (onlineMode) onlineController?.markEnded()
         val msg = when (result) {
             is ShogiResult.Checkmate -> (if (result.senteWins) "先手(上家)获胜！" else "后手(下家)获胜！") + "（詰み）"
             is ShogiResult.Sennichite -> when (result.winner) {
@@ -514,7 +668,7 @@ class ShogiActivity : AppCompatActivity() {
     // ---------------- 刷新 ----------------
 
     private fun persistState() {
-        if (game.editMode) return
+        if (onlineMode || game.editMode) return
         GameStore.put(this, "shogi", game.saveState())
     }
 
@@ -523,12 +677,20 @@ class ShogiActivity : AppCompatActivity() {
         boardView.lastMove = game.lastMove
         if (!busy && !game.editMode && selected == null && selectedHand == ' ') boardView.legalTargets = emptyList()
         boardView.invalidate()
-        btnUndo.isEnabled = game.canUndo() && !busy && !game.editMode
+        updateUndoEnabled()
+    }
+
+    private fun updateUndoEnabled() {
+        btnUndo.isEnabled = if (onlineMode) {
+            game.canUndo() && !busy && !(onlineController?.isBusyWaiting() ?: false) && !(onlineController?.isEnded() ?: false)
+        } else {
+            game.canUndo() && !busy && !game.editMode
+        }
     }
 
     private fun setBusy(b: Boolean) {
         busy = b
-        btnUndo.isEnabled = game.canUndo() && !busy && !game.editMode
+        updateUndoEnabled()
         thinkingIndicator.visibility = if (b) android.view.View.VISIBLE else android.view.View.GONE
     }
 
@@ -536,6 +698,8 @@ class ShogiActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        onlineController?.dispose()
+        onlineController = null
         engine.shutdownSync()
         engine.destroyScope()
     }

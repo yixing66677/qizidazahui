@@ -142,7 +142,7 @@ object SokobanLevels {
             "#       #",
             "#########"
         ))
-    ) + SokobanExtraLevels.all
+    ) + SokobanExtraLevels.all + SokobanMoreLevels.all
 }
 
 object SokobanSolver {
@@ -234,23 +234,26 @@ object SokobanSolver {
 
     private fun heuristic(level: SokobanLevel, goals: IntArray, boxes: IntArray): Int {
         if (goals.isEmpty()) return 0
-        if (goals.size == boxes.size && boxes.size <= 5) {
-            // 小规模全排列求最小匹配
-            var best = Int.MAX_VALUE
-            val used = BooleanArray(goals.size)
-            fun rec(i: Int, acc: Int) {
-                if (acc >= best) return
-                if (i == boxes.size) { best = acc; return }
+        if (goals.size == boxes.size && boxes.size <= 8) {
+            // 状态压缩 DP 求最小匹配：6 箱以上用贪心会明显低估导致搜索爆炸
+            val n = boxes.size
+            val full = 1 shl n
+            val inf = Int.MAX_VALUE / 4
+            val dp = IntArray(full) { inf }
+            dp[0] = 0
+            for (mask in 0 until full) {
+                val i = Integer.bitCount(mask)
+                if (i >= n || dp[mask] >= inf) continue
                 val br = boxes[i] / level.w; val bc = boxes[i] % level.w
-                for (j in goals.indices) if (!used[j]) {
-                    used[j] = true
+                for (j in 0 until n) {
+                    if ((mask and (1 shl j)) != 0) continue
                     val g = goals[j]
-                    rec(i + 1, acc + kotlin.math.abs(br - g / level.w) + kotlin.math.abs(bc - g % level.w))
-                    used[j] = false
+                    val d = kotlin.math.abs(br - g / level.w) + kotlin.math.abs(bc - g % level.w)
+                    val nm = mask or (1 shl j)
+                    if (dp[mask] + d < dp[nm]) dp[nm] = dp[mask] + d
                 }
             }
-            rec(0, 0)
-            return best
+            return dp[full - 1]
         }
         var sum = 0
         for (b in boxes) {

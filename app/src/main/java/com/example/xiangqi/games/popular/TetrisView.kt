@@ -42,6 +42,8 @@ class TetrisView @JvmOverloads constructor(context: Context, attrs: AttributeSet
         private set
     var combo = 0
         private set
+    var backToBack = false
+        private set
     var bestScore = 0
         private set
     var gameOver = false
@@ -50,8 +52,18 @@ class TetrisView @JvmOverloads constructor(context: Context, attrs: AttributeSet
         private set
     var running = true
     var onStatsChanged: (() -> Unit)? = null
+    var autoPlay = false
+        private set
+    var onAutoChanged: ((Boolean) -> Unit)? = null
 
     private var hintPlan: TetrisAi.Plan? = null
+    private var hintActive = false
+    var onHintChanged: ((String?) -> Unit)? = null
+    private var autoPlan: TetrisAi.Plan? = null
+    private var autoRotationsLeft = 0
+    private var autoSpinIndex = 0
+    private var lastActionWasRotation = false
+    private var autoExecuting = false
     private val hintStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#FFFFD54F"); style = Paint.Style.STROKE
     }
@@ -119,10 +131,13 @@ class TetrisView @JvmOverloads constructor(context: Context, attrs: AttributeSet
     private val handler = Handler(Looper.getMainLooper())
     private val ticker = object : Runnable {
         override fun run() {
-            if (!running || paused || gameOver) return
+            // 自动操作期间暂停重力下落，避免方块在旋转/平移计划执行到一半时被重力推下去，
+            // 导致旋转踢墙结果和 AI 计划不一致。
+            if (!running || paused || gameOver || autoPlay) return
             val now = System.currentTimeMillis()
             if (!collides(px, py + 1, shape)) {
                 py++
+                lastActionWasRotation = false
                 lockEligibleSince = 0L
                 invalidate()
                 scheduleTick()
@@ -137,6 +152,17 @@ class TetrisView @JvmOverloads constructor(context: Context, attrs: AttributeSet
         }
     }
 
+    private val autoRunnable = object : Runnable {
+        override fun run() {
+            if (!autoPlay) return
+            if (!running || paused || gameOver) {
+                stopAutoPlay()
+                return
+            }
+            autoStep()
+        }
+    }
+
     init {
         bestScore = prefs().getInt("best", 0)
         reset()
@@ -146,14 +172,18 @@ class TetrisView @JvmOverloads constructor(context: Context, attrs: AttributeSet
 
     private fun scheduleTick() {
         handler.removeCallbacks(ticker)
-        if (running && !paused && !gameOver) handler.postDelayed(ticker, delayMs())
+        if (running && !paused && !gameOver && !autoPlay) handler.postDelayed(ticker, delayMs())
     }
 
     fun reset() {
+        stopAutoPlay()
         handler.removeCallbacks(ticker)
         for (r in 0 until rows) for (c in 0 until cols) board[r][c] = 0
-        score = 0; lines = 0; level = 1; combo = 0; gameOver = false; paused = false
-        hintPlan = null
+        score = 0; lines = 0; level = 1; combo = 0; backToBack = false
+        gameOver = false; paused = false
+        lastActionWasRotation = false
+        autoSpinIndex = 0
+        clearHintInternal()
         holdType = -1; canHold = true
         bagQueue.clear()
         refillBag()
@@ -171,7 +201,7 @@ class TetrisView @JvmOverloads constructor(context: Context, attrs: AttributeSet
             boardStr, shapeStr, pieceColor.toString(), currentType.toString(), px.toString(), py.toString(),
             score.toString(), lines.toString(), level.toString(), combo.toString(), bestScore.toString(),
             if (gameOver) "1" else "0", if (paused) "1" else "0", holdType.toString(),
-            if (canHold) "1" else "0", bagStr
+            if (canHold) "1" else "0", bagStr, if (backToBack) "1" else "0"
         ).joinToString("|")
     }
 
@@ -223,10 +253,15 @@ class TetrisView @JvmOverloads constructor(context: Context, attrs: AttributeSet
                     newBag.add(v)
                 }
             }
+            stopAutoPlay()
+            clearHintInternal()
             for (r in 0 until rows) for (c in 0 until cols) board[r][c] = newBoard[r][c]
             shape = newShape
             pieceColor = pc; currentType = ct; px = nx; py = ny
             score = sc; lines = ln; level = lv; combo = cb; bestScore = bs
+            backToBack = p.getOrNull(16) == "1"
+            lastActionWasRotation = false
+            autoSpinIndex = 0
             gameOver = p[11] == "1"; paused = p[12] == "1"
             holdType = ht; canHold = p[14] == "1"
             bagQueue.clear(); bagQueue.addAll(newBag)
@@ -252,6 +287,7 @@ class TetrisView @JvmOverloads constructor(context: Context, attrs: AttributeSet
     }
 
     fun pause() {
+        stopAutoPlay()
         running = false
         handler.removeCallbacks(ticker)
     }
@@ -259,6 +295,7 @@ class TetrisView @JvmOverloads constructor(context: Context, attrs: AttributeSet
     /** 玩家主动暂停/继续。 */
     fun togglePause() {
         if (gameOver) return
+        stopAutoPlay()
         paused = !paused
         if (paused) handler.removeCallbacks(ticker) else scheduleTick()
         onStatsChanged?.invoke()
@@ -289,6 +326,10 @@ class TetrisView @JvmOverloads constructor(context: Context, attrs: AttributeSet
 
     private fun spawnType(type: Int) {
         hintPlan = null
+        autoPlan = null
+        autoRotationsLeft = 0
+        autoSpinIndex = 0
+        lastActionWasRotation = false
         currentType = type
         shape = ArrayList(baseShapes[type])
         pieceColor = type + 1
@@ -325,6 +366,8 @@ class TetrisView @JvmOverloads constructor(context: Context, attrs: AttributeSet
     }
 
     private fun lock() {
+        val tSpin = currentType == 2 && lastActionWasRotation &&
+            TetrisRules.isTSpinOnBoard(px, py, shape, board)
         for ((x, y) in shape) {
             val bx = px + x; val by = py + y
             if (by in 0 until rows && bx in 0 until cols) board[by][bx] = pieceColor
@@ -344,38 +387,56 @@ class TetrisView @JvmOverloads constructor(context: Context, attrs: AttributeSet
             for (i in remaining.indices) fresh[offset + i] = remaining[i]
             for (r in 0 until rows) board[r] = fresh[r]
         }
+        val perfectClear = cleared > 0 && TetrisRules.isPerfectClear(board)
+        val outcome = TetrisRules.lockOutcome(
+            cleared, tSpin, perfectClear, level, combo, backToBack
+        )
+        score += outcome.scoreGain
+        combo = outcome.nextCombo
+        backToBack = outcome.nextBackToBack
         if (cleared > 0) {
-            val base = when (cleared) { 1 -> 100; 2 -> 300; 3 -> 500; else -> 800 }
-            combo++
-            val comboBonus = if (combo > 1) (combo - 1) * 50 else 0
-            score += (base + comboBonus) * level
             lines += cleared
             level = 1 + lines / 10
-        } else {
-            combo = 0
         }
         if (score > bestScore) {
             bestScore = score
             prefs().edit().putInt("best", bestScore).apply()
         }
+        lastActionWasRotation = false
         canHold = true
         spawnFromBag()
+        if (hintActive) {
+            if (gameOver) clearHintInternal() else refreshHintPlan()
+        }
         scheduleTick()
         onStatsChanged?.invoke()
         invalidate()
     }
 
     fun moveLeft() {
+        if (!autoExecuting) stopAutoPlay()
         if (gameOver || paused) return
-        if (!collides(px - 1, py, shape)) { px--; resetLockDelayIfGrounded(); hintPlan = null; invalidate() }
+        if (!collides(px - 1, py, shape)) {
+            px--; lastActionWasRotation = false
+            resetLockDelayIfGrounded()
+            if (hintActive) refreshHintPlan() else hintPlan = null
+            invalidate()
+        }
     }
 
     fun moveRight() {
+        if (!autoExecuting) stopAutoPlay()
         if (gameOver || paused) return
-        if (!collides(px + 1, py, shape)) { px++; resetLockDelayIfGrounded(); hintPlan = null; invalidate() }
+        if (!collides(px + 1, py, shape)) {
+            px++; lastActionWasRotation = false
+            resetLockDelayIfGrounded()
+            if (hintActive) refreshHintPlan() else hintPlan = null
+            invalidate()
+        }
     }
 
     fun rotate() {
+        if (!autoExecuting) stopAutoPlay()
         if (gameOver || paused || currentType == 1) return
         val box = if (currentType == 0) 4 else 3
         val rotated = shape.map { (x, y) -> (box - 1 - y) to x }
@@ -384,8 +445,9 @@ class TetrisView @JvmOverloads constructor(context: Context, attrs: AttributeSet
             if (!collides(px + kx, py + ky, rotated)) {
                 px += kx; py += ky
                 shape = ArrayList(rotated)
+                lastActionWasRotation = true
                 resetLockDelayIfGrounded()
-                hintPlan = null
+                if (hintActive) refreshHintPlan() else hintPlan = null
                 invalidate()
                 return
             }
@@ -393,9 +455,11 @@ class TetrisView @JvmOverloads constructor(context: Context, attrs: AttributeSet
     }
 
     fun softDrop() {
+        if (!autoExecuting) stopAutoPlay()
         if (gameOver || paused) return
         if (!collides(px, py + 1, shape)) {
             py++
+            lastActionWasRotation = false
             score += 1
             lockEligibleSince = 0L
             onStatsChanged?.invoke()
@@ -406,15 +470,20 @@ class TetrisView @JvmOverloads constructor(context: Context, attrs: AttributeSet
     }
 
     fun hardDrop() {
+        if (!autoExecuting) stopAutoPlay()
         if (gameOver || paused) return
         var dist = 0
         while (!collides(px, py + 1, shape)) { py++; dist++ }
-        if (dist > 0) score += dist * 2
+        if (dist > 0) {
+            score += dist * 2
+            lastActionWasRotation = false
+        }
         lock()
     }
 
     /** 暂存当前方块，或把暂存方块换出来；每个方块锁定前只能暂存一次。 */
     fun hold() {
+        if (!autoExecuting) stopAutoPlay()
         if (gameOver || paused || !canHold) return
         val cur = currentType
         if (holdType < 0) {
@@ -426,24 +495,128 @@ class TetrisView @JvmOverloads constructor(context: Context, attrs: AttributeSet
             spawnType(swap)
         }
         canHold = false
+        if (hintActive) {
+            if (gameOver) clearHintInternal() else refreshHintPlan()
+        } else {
+            hintPlan = null
+        }
         invalidate()
     }
 
-    /** 返回文字提示，并在棋盘上绘制建议落点的黄色轮廓；不自动替玩家操作。 */
+    fun isHintActive(): Boolean = hintActive
+
+    private fun clearHintInternal() {
+        val changed = hintActive || hintPlan != null
+        hintActive = false
+        hintPlan = null
+        if (changed) {
+            onHintChanged?.invoke(null)
+            invalidate()
+        }
+    }
+
+    /** 长驻提示模式下，按当前方块/位置重新计算并通知界面刷新气泡文字。 */
+    private fun refreshHintPlan() {
+        if (!hintActive) return
+        if (gameOver || paused) {
+            if (gameOver) clearHintInternal()
+            return
+        }
+        val plan = TetrisAi.bestPlacement(
+            board, shape, pieceColor, px, previewTypes(4), holdType, canHold,
+            combo, backToBack, py
+        )
+        if (plan == null) {
+            clearHintInternal()
+            return
+        }
+        hintPlan = plan
+        onHintChanged?.invoke(buildHintText(plan))
+        invalidate()
+    }
+
+    fun cancelHint() {
+        clearHintInternal()
+    }
+
+    /** 点击提示：未开启时开启长驻提示并返回文案，已开启时再次点击关闭并返回 null。 */
+    fun toggleHint(): String? {
+        if (hintActive) {
+            clearHintInternal()
+            return null
+        }
+        return hint()
+    }
+
+    /** 开启/刷新长驻提示，并返回文字提示；不自动替玩家操作。 */
     fun hint(): String {
+        stopAutoPlay()
         if (gameOver) {
-            hintPlan = null; invalidate()
+            clearHintInternal(); invalidate()
             return "游戏已结束，点「重开」再来一局"
         }
         if (paused) return "游戏已暂停，点「继续」后再使用提示"
-        val plan = TetrisAi.bestPlacement(board, shape, pieceColor, px)
+        val plan = TetrisAi.bestPlacement(
+            board, shape, pieceColor, px, previewTypes(4), holdType, canHold,
+            combo, backToBack, py
+        )
         if (plan == null) {
-            hintPlan = null; invalidate()
+            clearHintInternal(); invalidate()
             return "当前局面找不到合法落点"
         }
+        hintActive = true
         hintPlan = plan
+        val text = buildHintText(plan)
+        onHintChanged?.invoke(text)
         invalidate()
+        return text
+    }
+
+    /** 当前是否有尚未执行/刷新的提示落点轮廓。 */
+    fun hasPendingHint(): Boolean = hintPlan != null
+
+    /** 当前长驻提示是否明确建议先使用暂存。 */
+    fun isHintRecommendingHold(): Boolean =
+        hintActive && !gameOver && canHold && hintPlan?.useHold == true
+
+    /** 若已有待执行提示，返回按当前局面（如刚手动暂存换块后）重新拼接的提示文字。 */
+    fun currentHintText(): String? {
+        if (gameOver || paused) return null
+        val plan = hintPlan ?: return null
+        return buildHintText(plan)
+    }
+
+    private fun planEffectText(plan: TetrisAi.Plan): String {
+        val clearText = if (plan.tSpin) {
+            when (plan.linesCleared) {
+                0 -> "T-spin 不消行"
+                1 -> "T-spin 单消"
+                2 -> "T-spin 双消"
+                3 -> "T-spin 三消"
+                else -> "T-spin 消 ${plan.linesCleared} 行"
+            }
+        } else {
+            "预计消 ${plan.linesCleared} 行"
+        }
+        val pcText = if (plan.perfectClear) "，全清！" else ""
+        val comboText = if (plan.linesCleared > 0 && combo > 0) "（连击 ${combo + 1}）" else ""
+        return clearText + pcText + comboText
+    }
+
+    private fun buildHintText(plan: TetrisAi.Plan): String {
+        if (plan.spinActions.isNotEmpty()) {
+            val holdText = if (plan.useHold) {
+                if (holdType < 0) "先点「暂存」存起当前块，" else "先点「暂存」换出方块，"
+            } else {
+                ""
+            }
+            val path = TetrisRules.describeSpinActions(plan.spinActions)
+            return "提示：${holdText}T-spin 路线：$path；${planEffectText(plan)}，黄色轮廓为建议落点"
+        }
         val parts = ArrayList<String>()
+        if (plan.useHold) {
+            parts.add(if (holdType < 0) "先点「暂存」存起当前块" else "先点「暂存」换出方块")
+        }
         if (plan.rotateSteps > 0) parts.add("旋转 ${plan.rotateSteps} 次")
         val raw = TetrisAi.rawRotated(shape, pieceColor, plan.rotateSteps)
         val rawMinX = raw.minOfOrNull { it.first } ?: 0
@@ -452,7 +625,224 @@ class TetrisView @JvmOverloads constructor(context: Context, attrs: AttributeSet
         if (dx > 0) parts.add("向右 ${dx} 格") else if (dx < 0) parts.add("向左 ${-dx} 格")
         parts.add("直落到底")
         val moveText = if (parts.size == 1) "直落到底" else parts.joinToString("，")
-        return "提示：$moveText；预计消 ${plan.linesCleared} 行，黄色轮廓为建议落点"
+        return "提示：$moveText；${planEffectText(plan)}，黄色轮廓为建议落点"
+    }
+
+    /** 开启 AI 自动操作：按 AI 计划逐步旋转、平移并自动落下，直到关闭或游戏结束。 */
+    fun startAutoPlay(): Boolean {
+        if (!running || paused || gameOver) return false
+        if (autoPlay) return true
+        clearHintInternal()
+        autoPlay = true
+        autoPlan = null
+        autoRotationsLeft = 0
+        autoSpinIndex = 0
+        handler.removeCallbacks(ticker)
+        onAutoChanged?.invoke(true)
+        invalidate()
+        scheduleAuto(70L)
+        return true
+    }
+
+    fun stopAutoPlay() {
+        if (!autoPlay) return
+        autoPlay = false
+        autoPlan = null
+        autoRotationsLeft = 0
+        autoSpinIndex = 0
+        handler.removeCallbacks(autoRunnable)
+        onAutoChanged?.invoke(false)
+        // 退出自动操作后立即恢复普通重力节奏。
+        scheduleTick()
+        invalidate()
+    }
+
+    fun toggleAutoPlay(): Boolean {
+        if (autoPlay) {
+            stopAutoPlay()
+            return false
+        }
+        return startAutoPlay()
+    }
+
+    private fun scheduleAuto(delay: Long = 55L) {
+        handler.removeCallbacks(autoRunnable)
+        if (autoPlay && running && !paused && !gameOver) handler.postDelayed(autoRunnable, delay)
+    }
+
+    private fun autoDropNow() {
+        autoPlan = null
+        autoRotationsLeft = 0
+        autoSpinIndex = 0
+        autoExecuting = true
+        try {
+            hardDrop()
+        } finally {
+            autoExecuting = false
+        }
+        autoPlan = null
+        autoRotationsLeft = 0
+        autoSpinIndex = 0
+        if (gameOver) stopAutoPlay() else scheduleAuto(85L)
+    }
+
+    /** 自动执行 T-spin 路径中的非锁定下落，一次落多格；分数与逐格软降一致。 */
+    private fun autoDropRows(count: Int): Boolean {
+        var moved = 0
+        while (moved < count && !collides(px, py + 1, shape)) {
+            py++
+            moved++
+        }
+        if (moved > 0) {
+            lastActionWasRotation = false
+            score += moved
+            lockEligibleSince = 0L
+            onStatsChanged?.invoke()
+            invalidate()
+        }
+        return moved == count
+    }
+
+    private fun autoExecuteSpin(plan: TetrisAi.Plan) {
+        if (autoSpinIndex >= plan.spinActions.size) {
+            autoDropNow()
+            return
+        }
+        val action = plan.spinActions[autoSpinIndex]
+        var ok = true
+        autoExecuting = true
+        try {
+            when {
+                action == TetrisRules.SPIN_STEP_LEFT -> {
+                    val oldPx = px
+                    moveLeft()
+                    ok = px != oldPx
+                }
+                action == TetrisRules.SPIN_STEP_RIGHT -> {
+                    val oldPx = px
+                    moveRight()
+                    ok = px != oldPx
+                }
+                action == TetrisRules.SPIN_STEP_ROTATE -> {
+                    val before = shape
+                    rotate()
+                    ok = shape !== before
+                }
+                action > 0 -> ok = autoDropRows(action)
+                else -> ok = false
+            }
+        } finally {
+            autoExecuting = false
+        }
+        if (!ok) {
+            // 理论上不会发生（路径与落点枚举使用同一套碰撞/踢墙规则），异常时安全直落兜底。
+            autoDropNow()
+            return
+        }
+        autoSpinIndex++
+        if (autoSpinIndex < plan.spinActions.size) {
+            scheduleAuto()
+            return
+        }
+        // 最后一步必须是旋转；直接锁定以保留“最后操作是旋转”的 T-spin 判定。
+        autoExecuting = true
+        try {
+            if (collides(px, py + 1, shape)) lock() else hardDrop()
+        } finally {
+            autoExecuting = false
+        }
+        autoPlan = null
+        autoSpinIndex = 0
+        autoRotationsLeft = 0
+        if (gameOver) stopAutoPlay() else scheduleAuto(85L)
+    }
+
+    private fun autoStep() {
+        if (!autoPlay || !running || paused || gameOver) {
+            if (autoPlay) stopAutoPlay()
+            return
+        }
+        val plan0 = autoPlan ?: TetrisAi.bestPlacement(
+            board, shape, pieceColor, px, previewTypes(4), holdType, canHold,
+            combo, backToBack, py
+        )
+        if (plan0 == null) {
+            stopAutoPlay()
+            return
+        }
+        if (autoPlan == null && plan0.useHold) {
+            val couldHold = canHold
+            autoExecuting = true
+            try {
+                hold()
+            } finally {
+                autoExecuting = false
+            }
+            if (gameOver) {
+                stopAutoPlay()
+                return
+            }
+            if (!couldHold || canHold) {
+                // 暂存没有成功执行，避免反复尝试：停在当前块由玩家接管或重开。
+                stopAutoPlay()
+                return
+            }
+            autoPlan = plan0.copy(useHold = false)
+            autoRotationsLeft = plan0.rotateSteps
+            autoSpinIndex = 0
+            scheduleAuto(55L)
+            return
+        }
+        val plan = autoPlan ?: plan0.also {
+            autoPlan = it
+            autoRotationsLeft = it.rotateSteps
+            autoSpinIndex = 0
+        }
+        if (plan.spinActions.isNotEmpty()) {
+            autoExecuteSpin(plan)
+            return
+        }
+        if (autoRotationsLeft > 0) {
+            val before = shape
+            autoExecuting = true
+            try {
+                rotate()
+            } finally {
+                autoExecuting = false
+            }
+            if (shape === before) {
+                // 极窄地形导致无法继续旋转：直接在当前位置落下，避免自动操作卡死。
+                autoDropNow()
+                return
+            }
+            autoRotationsLeft--
+            scheduleAuto()
+            return
+        }
+        val curLeft = px + (shape.minOfOrNull { it.first } ?: 0)
+        when {
+            curLeft < plan.targetX -> {
+                val oldPx = px
+                autoExecuting = true
+                try {
+                    moveRight()
+                } finally {
+                    autoExecuting = false
+                }
+                if (px == oldPx) autoDropNow() else scheduleAuto()
+            }
+            curLeft > plan.targetX -> {
+                val oldPx = px
+                autoExecuting = true
+                try {
+                    moveLeft()
+                } finally {
+                    autoExecuting = false
+                }
+                if (px == oldPx) autoDropNow() else scheduleAuto()
+            }
+            else -> autoDropNow()
+        }
     }
 
     private var touchDownX = 0f

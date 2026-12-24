@@ -278,8 +278,11 @@ class DouDiZhuActivity : AppCompatActivity() {
         }
     }
 
-    private fun aiContext(seat: Int): DDZContext =
-        DDZContext(seat, game.landlord, game.lastPlayer, IntArray(game.playerCount) { game.hands[it].size })
+    private fun aiContext(seat: Int): DDZContext {
+        val played = IntArray(18)
+        for (round in game.history) for (c in round) if (c in played.indices) played[c]++
+        return DDZContext(seat, game.landlord, game.lastPlayer, IntArray(game.playerCount) { game.hands[it].size }, played)
+    }
 
     private fun onHintClick() {
         if (game.phase != 1 || game.current != 0) return

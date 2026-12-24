@@ -26,7 +26,7 @@ import java.io.OutputStreamWriter
  * @param variant   UCI 变体名（如 "shogi"）；null 表示标准国际象棋
  * @param evalFile  工作目录下的评估权重文件名（需 setoption EvalFile）；null 表示引擎内置无需指定
  * @param usi       true 表示将棋 USI 协议：握手发 "usi" 等 "usiok"，且不发 UCI_Variant
- * @param evalDir   USI 引擎的评估目录（需 setoption EvalDir 传绝对路径，如 "eval"）
+ * @param evalDir   YaneuraOu USI 的评估目录（需 setoption EvalDir 传绝对路径，如 "eval"）；Fairy 将棋传 null
  */
 class UciEngine(
     private val context: Context,
@@ -59,6 +59,10 @@ class UciEngine(
     @Volatile private var threadsOverride: Int? = null
 
     @Volatile private var bestmoveDeferred: CompletableDeferred<String>? = null
+    private val pvLock = Any()
+    private var pvMap: MutableMap<Int, String>? = null
+    private val whitespaceRegex = Regex("\\s+")
+    private val multiPvRegex = Regex("\\bmultipv\\s+(\\d+)")
     @Volatile private var uciokDeferred: CompletableDeferred<Unit>? = null
     @Volatile private var readyokDeferred: CompletableDeferred<Unit>? = null
     @Volatile private var fenDeferred: CompletableDeferred<String>? = null
@@ -107,12 +111,11 @@ class UciEngine(
             withTimeoutOrNull(15_000) { uciokDeferred?.await() }
 
             if (usi) {
-                // YaneuraOu(USI)：评估目录必须传绝对路径（默认相对可执行体目录，APK 下不可写/不存在）
-                if (evalDir != null) send("setoption name EvalDir value ${process.fileInWork(evalDir).absolutePath}")
-                send("setoption name USI_Hash value 256")
-                send("setoption name USI_OwnBook value false")
-                send("setoption name MinimumThinkingTime value 1")
-                send("setoption name RoundUpToFullSecond value false")
+                // YaneuraOu(USI)：评估目录/EvalDir 必须传绝对路径；
+                // Fairy 将棋(USI)：握手自动选 shogi，改用 EvalFile 指向将棋权重，不发 YaneuraOu 专属选项。
+                val evalDirAbs = evalDir?.let { process.fileInWork(it).absolutePath }
+                val evalFileAbs = evalFile?.let { process.fileInWork(it).absolutePath }
+                for (cmd in EngineRuntime.usiStartupOptions(evalDirAbs, evalFileAbs)) send(cmd)
             } else {
                 if (variant != null) send("setoption name UCI_Variant value $variant")
                 if (evalFile != null) send("setoption name EvalFile value ${process.fileInWork(evalFile).absolutePath}")
@@ -143,14 +146,27 @@ class UciEngine(
         val line = raw.trim()
         when {
             line.startsWith("bestmove") ->
-                bestmoveDeferred?.complete(line.split(Regex("\\s+")).getOrNull(1) ?: "(none)")
+                bestmoveDeferred?.complete(line.split(whitespaceRegex).getOrNull(1) ?: "(none)")
             line.startsWith("id name") -> nameStr = line.removePrefix("id name").trim()
             line == "uciok" || line == "usiok" -> uciokDeferred?.complete(Unit)
             line == "readyok" -> readyokDeferred?.complete(Unit)
             line.startsWith("Fen: ") -> fenDeferred?.complete(line.removePrefix("Fen: ").trim())
             line.startsWith("Checkers: ") -> checkersDeferred?.complete(line.removePrefix("Checkers: ").trim())
-            line.startsWith("info ") && line.contains(" score ") ->
-                scoreDeferred?.complete(line.substringAfter(" score ").trim())
+            line.startsWith("info ") -> {
+                if (line.contains(" score ")) {
+                    scoreDeferred?.complete(line.substringAfter(" score ").trim())
+                }
+                val pvAt = line.indexOf(" pv ")
+                if (pvAt >= 0) {
+                    val pvText = line.substring(pvAt + 4).trim()
+                    val first = pvText.substringBefore(' ', "")
+                    if (first.isNotBlank()) {
+                        val idx = multiPvRegex.find(line)
+                            ?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 1
+                        synchronized(pvLock) { pvMap?.set(idx, first.lowercase()) }
+                    }
+                }
+            }
             else -> {
                 val pd = perftDeferred ?: return
                 if (line.startsWith("Nodes searched")) {
@@ -268,6 +284,61 @@ class UciEngine(
             result = withTimeoutOrNull(8_000) { deferred.await() }
         }
         result
+    }
+
+    /**
+     * 和 [think] 相同，但向引擎请求 MultiPV，返回按 MultiPV 排名排列的候选着法（第一手为引擎最佳着法）。
+     * 主要给 Bughouse 应用层做团队重排；远程后端暂未提供多候选接口时退化为单个最佳着法。
+     */
+    suspend fun thinkCandidates(position: String, level: PlayLevel, limit: Int = 3): List<String> = thinkLock.withLock {
+        val n = limit.coerceIn(1, 5)
+        if (remoteOn()) {
+            val engine = remoteEngine ?: return@withLock emptyList()
+            val mv = RemoteEngineClient.uciMove(
+                context, engine, position, level, if (engine == "fairy") variant else null
+            )
+            return@withLock if (mv.isNullOrBlank() || mv == "(none)") emptyList() else listOf(mv)
+        }
+        if (!running) return@withLock emptyList()
+        val deferred = CompletableDeferred<String>()
+        bestmoveDeferred = deferred
+        val map = LinkedHashMap<Int, String>()
+        synchronized(pvLock) { pvMap = map }
+        var result: String? = null
+        try {
+            send("setoption name MultiPV value $n")
+            if (moveHistoryMode) {
+                val mv = position.trim()
+                send(if (mv.isEmpty()) "position startpos" else "position startpos moves $mv")
+            } else {
+                send("position $positionCmd $position")
+            }
+            when (level) {
+                is PlayLevel.Depth -> send("go depth ${level.depth}")
+                is PlayLevel.MoveTime -> send("go movetime ${level.millis}")
+            }
+            val timeout = when (level) {
+                is PlayLevel.Depth -> 5_000L + level.depth * 8_000L
+                is PlayLevel.MoveTime -> level.millis + 15_000L
+            }
+            result = withTimeoutOrNull(timeout) { deferred.await() }
+            if (result == null) {
+                send("stop")
+                result = withTimeoutOrNull(8_000) { deferred.await() }
+            }
+        } finally {
+            synchronized(pvLock) { pvMap = null }
+            if (running) send("setoption name MultiPV value 1")
+        }
+        val pvs = synchronized(pvLock) {
+            map.entries.sortedBy { it.key }.map { it.value }
+        }
+        val out = ArrayList<String>()
+        if (!result.isNullOrBlank() && result != "(none)") out.add(result)
+        for (m in pvs) {
+            if (m != "(none)" && m !in out) out.add(m)
+        }
+        out
     }
 
     override fun cancelThink() {

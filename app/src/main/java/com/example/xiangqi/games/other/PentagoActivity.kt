@@ -86,20 +86,13 @@ class PentagoActivity : AppCompatActivity() {
     }
 
     private fun restoreState(raw: String? = GameStore.get(this, "pentago_state")): Boolean {
-        if (raw == null) return false
-        val p = raw.split("|", limit = 4)
-        if (p.size < 4) return false
-        val b = p[0].split(",").map { it.toIntOrNull() ?: return false }
-        if (b.size != PentagoRules.CELLS || b.any { it !in 0..2 }) return false
-        val t = p[1].toIntOrNull() ?: return false
-        if (t !in 1..2) return false
+        val st = PentagoRules.decodeState(raw) ?: return false
         aiGen++; hintGen++
-        board = b.toIntArray(); turn = t; over = p[2] == "1"; winner = p[3].toIntOrNull() ?: 0
+        board = st.board
+        turn = st.turn
+        over = st.over
+        winner = st.winner
         pendingCell = -1; pendingClockwise = true; hint = null
-        if (!over) {
-            val w1 = PentagoRules.hasFive(board, 1); val w2 = PentagoRules.hasFive(board, 2)
-            if (w1 || w2) { over = true; winner = if (w1) 1 else 2 }
-        }
         update()
         if (!over && !cfg.pvp && turn == 2) aiTurn()
         return true
@@ -189,7 +182,7 @@ class PentagoActivity : AppCompatActivity() {
         if (!restoreState(snap)) toastUndoEmpty()
     }
 
-    private fun aiBudget(): Long = when (cfg.aiLevel) { 0 -> 160L; 2 -> 1050L; else -> 520L }
+    private fun aiBudget(): Long = when (cfg.aiLevel) { 0 -> 220L; 2 -> 1700L; else -> 750L }
 
     private fun aiTurn() {
         if (over || cfg.pvp || turn != 2) return
@@ -201,8 +194,9 @@ class PentagoActivity : AppCompatActivity() {
         lifecycleScope.launch {
             val mv = withContext(Dispatchers.Default) { PentagoAi.bestMove(snap, 2, level, budget) }
             if (gen != aiGen || over || turn != 2 || !board.contentEquals(snap)) return@launch
-            if (mv != null) {
-                board = PentagoRules.applyMove(board, 2, mv)
+            val chosen = mv ?: PentagoRules.emptyCells(snap).firstOrNull()?.let { PentagoRules.Move(it, 0, true) }
+            if (chosen != null) {
+                board = PentagoRules.applyMove(board, 2, chosen)
                 pendingCell = -1; hint = null
                 val w = PentagoRules.winnerAfter(board, 2)
                 if (w != 0) { over = true; winner = w }
@@ -220,8 +214,9 @@ class PentagoActivity : AppCompatActivity() {
         val gen = ++hintGen
         val snap = board.copyOf()
         val (_, time) = OtherPlayPanels.hintBudget(cfg)
+        val hintLevel = cfg.hintLevel.coerceIn(0, 2)
         lifecycleScope.launch {
-            val mv = withContext(Dispatchers.Default) { PentagoAi.bestMove(snap, side, 1, time.coerceIn(300L, 700L)) }
+            val mv = withContext(Dispatchers.Default) { PentagoAi.bestMove(snap, side, hintLevel, time.coerceIn(250L, 1700L)) }
             if (gen != hintGen || over || turn != side || !board.contentEquals(snap)) return@launch
             if (mv == null) { Toast.makeText(this@PentagoActivity, "没有可下的位置", Toast.LENGTH_SHORT).show(); return@launch }
             hint = mv

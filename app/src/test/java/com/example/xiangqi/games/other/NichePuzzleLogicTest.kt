@@ -112,8 +112,15 @@ class NichePuzzleLogicTest {
     }
 
     @Test fun sokobanAllLevelsSolvable() {
-        assertEquals("推箱子应正好 100 关", 100, SokobanLevels.all.size)
+        assertEquals("推箱子应正好 500 关", 500, SokobanLevels.all.size)
         assertEquals(SokobanLevels.all.size, SokobanLevels.all.map { it.name }.toSet().size)
+        // 后 400 关按 4 箱→5 箱→6 箱分层，箱子数单调不减，结尾为 6 箱
+        for (i in 100 until SokobanLevels.all.size) {
+            val count = SokobanLevels.all[i].boxes.size
+            assertEquals("第 ${i + 1} 关箱数应与后续分层一致", if (i < 200) 4 else if (i < 340) 5 else 6, count)
+            if (i > 100) assertTrue("第 ${i + 1} 关箱数不应减少", count >= SokobanLevels.all[i - 1].boxes.size)
+        }
+        assertEquals(6, SokobanLevels.all.last().boxes.size)
         for (lv in SokobanLevels.all) {
             val path = SokobanSolver.solve(lv, lv.boxes.copyOf(), lv.player, 160_000, 1100L)
             assertNotNull("${lv.name} 应该有解", path)

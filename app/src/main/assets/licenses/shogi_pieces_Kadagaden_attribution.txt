@@ -1,0 +1,5 @@
+Shogi pieces: "Kadagaden/shogi-pieces" - kanji_light_3D_OTB set.
+Source: https://github.com/Kadagaden/shogi-pieces
+License: Creative Commons Attribution 4.0 International (CC BY 4.0).
+Converted from SVG (0-side: 0FU, 0KY, 0KE, 0GI, 0KI, 0KA, 0HI, 0OU, 0TO, 0NY, 0NK, 0NG, 0UM, 0RY)
+to 180x180 transparent PNG for offline use in Shogi mode.

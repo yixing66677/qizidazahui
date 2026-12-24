@@ -3,24 +3,36 @@ package com.example.xiangqi.games.other
 /**
  * 飞行棋（Aeroplane Chess）内置 AI。
  *
- * 旧版只算“当前这步静态分 + 对手一次掷骰撞子概率”，对对手选择哪架飞机、下一步最优收益估计很粗。
- * 新版改为：
- *  1. 位置价值按外圈进度非线性增长，跑道（50..55）与终点（56）价值陡增；叠子暴露风险单独扣分；
- *  2. 对每个候选落点，枚举对手下一回合 6 个骰面 × 4 架飞机的最优单步应手（期望极大极小），
- *     以对手视角评估“对手下一步最多能赚多少”，按期望从候选分里扣除；
- *  3. 保留撞回多架、进终点、抄捷径、同色跳格、起飞等即时收益。
+ * 本轮在旧版“当前落子 + 对手一步期望”的基础上继续加深：
+ *  1. 候选落子评估 = 即时收益 + 对手下一回合的随机骰面应手 + 我方再下一回合的最优骰面期望；
+ *     掷出 6 点获得再掷一次时，直接按我方下一掷的期望评估，避免把连掷机会当成换手；
+ *  2. 叠加飞机风险显式加大（己方叠子会被一锅端），同时把对手叠子视为机会；
+ *  3. 强化进入跑道/精确到达终点的价值梯度、撞回奖励、捷径与同色跳格收益；
+ *  4. 四色模式同样接入期望应手与己方下一掷期望，并考虑其余对手夹在中间的折损。
  */
 object AeroplaneAi {
     private const val HANGAR = AeroplaneRules.HANGAR
 
     private fun pieceValue(pos: Int): Int = when {
-        pos == AeroplaneRules.GOAL -> 3000
+        pos == AeroplaneRules.GOAL -> 3400
         pos == HANGAR -> 0
-        pos >= AeroplaneRules.RUNWAY_START -> 1280 + (pos - AeroplaneRules.RUNWAY_START) * 210
-        else -> 70 + pos * 20 + (pos / 13) * 18
+        pos >= AeroplaneRules.RUNWAY_START -> 1400 + (pos - AeroplaneRules.RUNWAY_START) * 230
+        else -> 70 + pos * 20 + (pos / 13) * 20
     }
 
-    /** 纯静态盘面分（player 视角），不递归。 */
+    /** 单步棋的附加战术分：撞子、到达终点、捷径、同色跳格、起飞。 */
+    private fun moveBonus(out: AeroplaneRules.Outcome, from: Int): Int {
+        var b = 0
+        b += out.captured * 220
+        if (out.finished) b += 3200
+        if (out.blocked) b -= 420
+        if (out.shortcut) b += 120
+        if (out.jumped) b += 60
+        if (from == HANGAR) b += 180
+        return b
+    }
+
+    /** 两人模式静态盘面分（player 视角），不递归。 */
     private fun rawPosition(planes: Array<IntArray>, player: Int): Int {
         val opp = 1 - player
         var own = 0
@@ -30,61 +42,98 @@ object AeroplaneAi {
             enemy += pieceValue(planes[opp][i])
         }
         var sc = own * 10 - enemy * 4
-        // 同一外圈格叠子会被对手一次撞回多架，按叠加数量扣风险分。
-        val counts = HashMap<Int, Int>()
+        // 己方同格叠子会被对手一次撞回多架，按叠加数量重罚。
         for (i in 0..3) {
             val p = planes[player][i]
             if (p in 0..49) {
                 val abs = AeroplaneRules.absTrackIndex(player, p)
-                val n = (counts[abs] ?: 0) + 1
-                counts[abs] = n
-                if (n >= 2) sc -= 30 * (n - 1)
+                for (j in 0 until i) {
+                    val q = planes[player][j]
+                    if (q in 0..49 && AeroplaneRules.absTrackIndex(player, q) == abs) sc -= 300
+                }
+            }
+        }
+        // 对手叠子对我方是机会（一次撞回多架）。
+        for (i in 0..3) {
+            val p = planes[opp][i]
+            if (p in 0..49) {
+                val abs = AeroplaneRules.absTrackIndex(opp, p)
+                for (j in 0 until i) {
+                    val q = planes[opp][j]
+                    if (q in 0..49 && AeroplaneRules.absTrackIndex(opp, q) == abs) sc += 100
+                }
             }
         }
         return sc
     }
 
-    fun evaluatePosition(planes: Array<IntArray>, player: Int): Int = rawPosition(planes, player)
+    fun evaluatePosition(planes: Array<IntArray>, player: Int): Int =
+        if (planes.size <= 2) rawPosition(planes, player) else rawPosition4(planes, player)
 
-    /**
-     * 对手下一回合的期望收益：枚举 6 个骰面，每个骰面对手从 4 架飞机里挑最优落点，
-     * 取该骰面下对手盘面分增量（已包含撞回我方飞机的收益）的最大值，再对 6 个骰面求平均。
-     */
-    private fun opponentExpectedGain(planes: Array<IntArray>, opp: Int): Int {
-        val baseOpp = rawPosition(planes, opp)
+    /** 我方下一回合（6 个骰面平均）最佳落子的期望盘面分。 */
+    private fun ownNextValue2(planes: Array<IntArray>, player: Int): Int {
+        val base = rawPosition(planes, player)
         var total = 0
         for (die in 1..6) {
-            var bestGain = 0
-            for (p in 0..3) {
+            var best = Int.MIN_VALUE
+            for (i in 0..3) {
                 val cp = Array(2) { planes[it].copyOf() }
-                AeroplaneRules.resolve(cp, opp, p, die) ?: continue
-                val gain = rawPosition(cp, opp) - baseOpp
-                if (gain > bestGain) bestGain = gain
+                val out = AeroplaneRules.resolve(cp, player, i, die) ?: continue
+                val sc = rawPosition(cp, player) + moveBonus(out, planes[player][i])
+                if (sc > best) best = sc
             }
-            total += bestGain
+            if (best == Int.MIN_VALUE) best = base
+            total += best
+        }
+        return total / 6
+    }
+
+    /**
+     * 我方下完一步后的未来价值：
+     * - 掷出 6 点：立即再掷一次，用我方下一掷的期望；
+     * - 否则枚举对手 6 个骰面，对手按自己最优利益应手，再算我方下一回合期望；
+     *   对手掷 6 时还会连掷，保守地只按对手落子后的静态分计。
+     */
+    private fun futureValue2(cp: Array<IntArray>, player: Int, rootDie: Int): Int {
+        if (rootDie == 6) return ownNextValue2(cp, player)
+        val opp = 1 - player
+        var total = 0
+        for (die in 1..6) {
+            var bestOpp = Int.MIN_VALUE
+            var bestChild: Array<IntArray>? = null
+            for (i in 0..3) {
+                val nc = Array(2) { cp[it].copyOf() }
+                val out = AeroplaneRules.resolve(nc, opp, i, die) ?: continue
+                val sc = rawPosition(nc, opp) + moveBonus(out, cp[opp][i])
+                if (sc > bestOpp) {
+                    bestOpp = sc
+                    bestChild = nc
+                }
+            }
+            val afterOpp = bestChild ?: cp
+            total += if (die == 6) rawPosition(afterOpp, player) else ownNextValue2(afterOpp, player)
         }
         return total / 6
     }
 
     /** 返回当前骰面下最值得移动的飞机编号；无合法着法返回 null。 */
     fun bestPlane(planes: Array<IntArray>, player: Int, die: Int): Int? {
+        if (player !in planes.indices || planes.size != 2) return null
         var best = -1
         var bestScore = Int.MIN_VALUE
-        val opp = 1 - player
         for (i in 0..3) {
             val from = planes[player][i]
             val cp = Array(2) { planes[it].copyOf() }
             val out = AeroplaneRules.resolve(cp, player, i, die) ?: continue
-            var sc = rawPosition(cp, player)
-            sc += out.captured * 140
-            if (out.finished) sc += 5200
-            if (out.blocked) sc -= 420
-            if (out.shortcut) sc += 90
-            if (out.jumped) sc += 45
-            if (from == HANGAR) sc += 160
-            // 对手下一步最优收益（期望），按 85% 折算进当前评分。
-            sc -= opponentExpectedGain(cp, opp) * 85 / 100
-            if (sc > bestScore) { bestScore = sc; best = i }
+            // 先忽略对手与机群静态分，用未来值增量叠加即时收益，避免重复计分。
+            val afterBase = rawPosition(cp, player)
+            val immediate = afterBase + moveBonus(out, from)
+            val future = futureValue2(cp, player, die)
+            var sc = immediate + (future - afterBase) * 85 / 100
+            if (sc > bestScore) {
+                bestScore = sc
+                best = i
+            }
         }
         return if (best >= 0) best else null
     }
@@ -100,35 +149,80 @@ object AeroplaneAi {
             for (i in 0..3) enemy += pieceValue(planes[p][i])
         }
         var sc = own * 10 - enemy * 3
-        val counts = HashMap<Int, Int>()
+        // 己方叠子风险
         for (i in 0..3) {
             val p = planes[player][i]
             if (p in 0..49) {
                 val abs = AeroplaneRules.absTrackIndex4(player, p)
-                val n = (counts[abs] ?: 0) + 1
-                counts[abs] = n
-                if (n >= 2) sc -= 30 * (n - 1)
+                for (j in 0 until i) {
+                    val q = planes[player][j]
+                    if (q in 0..49 && AeroplaneRules.absTrackIndex4(player, q) == abs) sc -= 300
+                }
+            }
+        }
+        // 任意对手叠子都是可乘之机
+        for (p in planes.indices) {
+            if (p == player) continue
+            for (i in 0..3) {
+                val q = planes[p][i]
+                if (q in 0..49) {
+                    val abs = AeroplaneRules.absTrackIndex4(p, q)
+                    for (j in 0 until i) {
+                        val q2 = planes[p][j]
+                        if (q2 in 0..49 && AeroplaneRules.absTrackIndex4(p, q2) == abs) sc += 90
+                    }
+                }
             }
         }
         return sc
     }
 
-    /** 下一位对手（按顺时针轮转）下一回合的期望收益。 */
-    private fun nextOpponentExpectedGain4(planes: Array<IntArray>, player: Int): Int {
+    private fun ownNextValue4(planes: Array<IntArray>, player: Int): Int {
         val n = planes.size
-        if (n <= 1) return 0
-        val opp = (player + 1) % n
-        val baseOpp = rawPosition4(planes, opp)
+        val base = rawPosition4(planes, player)
         var total = 0
         for (die in 1..6) {
-            var bestGain = 0
-            for (p in 0..3) {
+            var best = Int.MIN_VALUE
+            for (i in 0..3) {
                 val cp = Array(n) { planes[it].copyOf() }
-                AeroplaneRules.resolve4(cp, opp, p, die) ?: continue
-                val gain = rawPosition4(cp, opp) - baseOpp
-                if (gain > bestGain) bestGain = gain
+                val out = AeroplaneRules.resolve4(cp, player, i, die) ?: continue
+                val sc = rawPosition4(cp, player) + moveBonus(out, planes[player][i])
+                if (sc > best) best = sc
             }
-            total += bestGain
+            if (best == Int.MIN_VALUE) best = base
+            total += best
+        }
+        return total / 6
+    }
+
+    private fun futureValue4(planes: Array<IntArray>, player: Int, rootDie: Int): Int {
+        val n = planes.size
+        if (n <= 1) return rawPosition4(planes, player)
+        if (rootDie == 6) return ownNextValue4(planes, player)
+        val opp = (player + 1) % n
+        val ownWeight = if (n >= 3) 55 else 85
+        var total = 0
+        for (die in 1..6) {
+            var bestOpp = Int.MIN_VALUE
+            var bestChild: Array<IntArray>? = null
+            for (i in 0..3) {
+                val nc = Array(n) { planes[it].copyOf() }
+                val out = AeroplaneRules.resolve4(nc, opp, i, die) ?: continue
+                val sc = rawPosition4(nc, opp) + moveBonus(out, planes[opp][i])
+                if (sc > bestOpp) {
+                    bestOpp = sc
+                    bestChild = nc
+                }
+            }
+            val afterOpp = bestChild ?: planes
+            val base = rawPosition4(afterOpp, player)
+            if (die == 6) {
+                total += base
+            } else {
+                val next = ownNextValue4(afterOpp, player)
+                // 四色模式中间还隔着其他对手，对我方下一回合的提升打折。
+                total += base + (next - base) * ownWeight / 100
+            }
         }
         return total / 6
     }
@@ -137,20 +231,17 @@ object AeroplaneAi {
     fun bestPlane4(planes: Array<IntArray>, player: Int, die: Int): Int? {
         if (player !in planes.indices) return null
         val n = planes.size
+        if (n < 2) return null
         var best = -1
         var bestScore = Int.MIN_VALUE
         for (i in 0..3) {
             val from = planes[player][i]
             val cp = Array(n) { planes[it].copyOf() }
             val out = AeroplaneRules.resolve4(cp, player, i, die) ?: continue
-            var sc = rawPosition4(cp, player)
-            sc += out.captured * 140
-            if (out.finished) sc += 5200
-            if (out.blocked) sc -= 420
-            if (out.shortcut) sc += 90
-            if (out.jumped) sc += 45
-            if (from == AeroplaneRules.HANGAR) sc += 160
-            sc -= nextOpponentExpectedGain4(cp, player) * 85 / 100
+            val afterBase = rawPosition4(cp, player)
+            val immediate = afterBase + moveBonus(out, from)
+            val future = futureValue4(cp, player, die)
+            var sc = immediate + (future - afterBase) * 85 / 100
             if (sc > bestScore) {
                 bestScore = sc
                 best = i

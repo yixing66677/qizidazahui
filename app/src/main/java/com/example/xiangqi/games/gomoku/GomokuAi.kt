@@ -30,6 +30,7 @@ object GomokuAi {
     /** 搜索时间上限，默认约 1.2 秒；单元测试可传更小值。 */
     const val DEFAULT_TIME_MS = 1200L
     private const val MAX_DEPTH = 8
+    private const val VCF_DEPTH = 10
     private const val TT_SIZE = 1 shl 16
     private const val TT_MASK = TT_SIZE - 1
 
@@ -60,18 +61,42 @@ object GomokuAi {
         timeMs: Long = DEFAULT_TIME_MS,
         forbidden: ((Int, Int) -> Boolean)? = null
     ): Pair<Int, Int>? {
+        // 兼容旧回调：旧回调只描述“AI 当前这一方”的禁手，递归对手不应套用。
+        return searchBest(board, aiSide, timeMs) { side, r, c ->
+            side == aiSide && forbidden?.invoke(r, c) == true
+        }
+    }
+
+    /**
+     * 带阵营的禁手回调：黑方禁手只限制黑棋，白棋在连珠中不受禁手限制。
+     * 供界面层在连珠规则下给双方正确判定禁手。
+     */
+    fun bestMoveWithForbidden(
+        board: Array<CharArray>,
+        aiSide: Char,
+        timeMs: Long = DEFAULT_TIME_MS,
+        forbiddenBySide: (Char, Int, Int) -> Boolean
+    ): Pair<Int, Int>? {
+        return searchBest(board, aiSide, timeMs) { side, r, c -> forbiddenBySide(side, r, c) }
+    }
+
+    private fun searchBest(
+        board: Array<CharArray>,
+        aiSide: Char,
+        timeMs: Long,
+        banned: (Char, Int, Int) -> Boolean
+    ): Pair<Int, Int>? {
         val n = board.size
         val opp = GomokuRule.opponent(aiSide)
-        val banned: (Int, Int) -> Boolean = { r, c -> forbidden?.invoke(r, c) == true }
 
         var stones = 0
         var fallback: Pair<Int, Int>? = null
         for (r in 0 until n) for (c in 0 until n) {
             if (board[r][c] != GomokuRule.EMPTY) stones++
-            else if (fallback == null && !banned(r, c)) fallback = r to c
+            else if (fallback == null && !banned(aiSide, r, c)) fallback = r to c
         }
         if (stones == 0) {
-            if (!banned(n / 2, n / 2)) return n / 2 to n / 2
+            if (!banned(aiSide, n / 2, n / 2)) return n / 2 to n / 2
             return fallback
         }
         if (fallback == null) return null
@@ -93,6 +118,10 @@ object GomokuAi {
             searcher.rootCandidates(limit = 18)
         }
         if (root.isEmpty()) return fallback
+        // 3. 连续冲四算杀（VCF）：在不违反禁手的前提下，用死亡四/活四连将强制成五。
+        if (oppWin.isEmpty()) {
+            searcher.findVcfWin()?.let { return it }
+        }
         return searcher.searchRoot(root, fallback)
     }
 
@@ -108,13 +137,13 @@ object GomokuAi {
     private fun findImmediateWins(
         board: Array<CharArray>,
         side: Char,
-        banned: (Int, Int) -> Boolean
+        banned: (Char, Int, Int) -> Boolean
     ): List<Pair<Int, Int>> {
         val n = board.size
         val out = ArrayList<Pair<Int, Int>>()
         for (r in 0 until n) for (c in 0 until n) {
-            if (board[r][c] != GomokuRule.EMPTY || banned(r, c)) continue
-            if (!hasNeighbor(board, r, c, 2)) continue
+            if (board[r][c] != GomokuRule.EMPTY || banned(side, r, c)) continue
+            if (!hasSideNeighbor(board, r, c, side, 2)) continue
             board[r][c] = side
             val win = checkFive(board, r, c, side)
             board[r][c] = GomokuRule.EMPTY
@@ -129,6 +158,16 @@ object GomokuAi {
             if (dr == 0 && dc == 0) continue
             val rr = r + dr; val cc = c + dc
             if (rr in 0 until n && cc in 0 until n && board[rr][cc] != GomokuRule.EMPTY) return true
+        }
+        return false
+    }
+
+    private fun hasSideNeighbor(board: Array<CharArray>, r: Int, c: Int, side: Char, radius: Int): Boolean {
+        val n = board.size
+        for (dr in -radius..radius) for (dc in -radius..radius) {
+            if (dr == 0 && dc == 0) continue
+            val rr = r + dr; val cc = c + dc
+            if (rr in 0 until n && cc in 0 until n && board[rr][cc] == side) return true
         }
         return false
     }
@@ -230,7 +269,7 @@ object GomokuAi {
     private class Searcher(
         val board: Array<CharArray>,
         val aiSide: Char,
-        val banned: (Int, Int) -> Boolean,
+        val banned: (Char, Int, Int) -> Boolean,
         val deadline: Long
     ) {
         val n = board.size
@@ -239,6 +278,10 @@ object GomokuAi {
         val scratch = CharArray(13)
         val evalBuf = CharArray(n + 2)
         var nodes = 0
+        val killer = Array(64) { IntArray(2) { -1 } }
+        val hist = IntArray(n * n)
+        var vcfNodes = 0
+        var vcfDeadlineNs = 0L
 
         lateinit var zPiece: Array<Array<LongArray>>
         var zSideKey = 0L
@@ -317,18 +360,18 @@ object GomokuAi {
             val scored = ArrayList<Pair<Pair<Int, Int>, Long>>()
             var anyNeighbor = false
             for (r in 0 until n) for (c in 0 until n) {
-                if (board[r][c] != GomokuRule.EMPTY || banned(r, c)) continue
+                if (board[r][c] != GomokuRule.EMPTY || banned(aiSide, r, c)) continue
                 if (!hasNeighbor(board, r, c, 2)) continue
                 anyNeighbor = true
                 val attack = staticPointScore(r, c, aiSide)
-                val defend = staticPointScore(r, c, oppSide)
+                val defend = if (banned(oppSide, r, c)) 0L else staticPointScore(r, c, oppSide)
                 val bias = (n - 1 - (kotlin.math.abs(r - center) + kotlin.math.abs(c - center))).toLong()
                 val score = attack + defend * 11 / 10 + bias * 2
                 scored.add((r to c) to score)
             }
             if (!anyNeighbor) {
                 val r = n / 2; val c = n / 2
-                if (board[r][c] == GomokuRule.EMPTY && !banned(r, c)) return listOf(r to c)
+                if (board[r][c] == GomokuRule.EMPTY && !banned(aiSide, r, c)) return listOf(r to c)
                 return emptyList()
             }
             scored.sortWith(
@@ -344,28 +387,37 @@ object GomokuAi {
          * 搜索用候选生成：扫描邻域空点；若己方有一步成五则直接返回 null（调用方判胜）；
          * 若对方有一步成五则只返回封堵点（强制着法剪枝）。
          */
-        private fun generateMoves(side: Char, limit: Int): List<Pair<Int, Int>>? {
+        private fun generateMoves(side: Char, limit: Int, ttCode: Int, ply: Int): List<Pair<Int, Int>>? {
             val opp = GomokuRule.opponent(side)
             val center = (n - 1) / 2f
             val scored = ArrayList<Pair<Pair<Int, Int>, Long>>()
             val oppWins = ArrayList<Pair<Int, Int>>()
             var anyNeighbor = false
+            val k1 = if (ply in 0 until 64) killer[ply][0] else -1
+            val k2 = if (ply in 0 until 64) killer[ply][1] else -1
             for (r in 0 until n) for (c in 0 until n) {
-                if (board[r][c] != GomokuRule.EMPTY || banned(r, c)) continue
+                if (board[r][c] != GomokuRule.EMPTY || banned(side, r, c)) continue
                 if (!hasNeighbor(board, r, c, 2)) continue
                 anyNeighbor = true
                 val attack = staticPointScore(r, c, side)
                 if (attack >= EVAL_WIN) return null
-                val defend = staticPointScore(r, c, opp)
+                val defend = if (banned(opp, r, c)) 0L else staticPointScore(r, c, opp)
                 if (defend >= EVAL_WIN) oppWins.add(r to c)
                 val bias = (n - 1 - (kotlin.math.abs(r - center) + kotlin.math.abs(c - center))).toLong()
-                scored.add((r to c) to (attack + defend * 11 / 10 + bias * 2))
+                val code = r * n + c
+                var sc = attack + defend * 11 / 10 + bias * 2
+                if (code == ttCode) sc += 50_000_000L
+                else if (code == k1) sc += 5_000_000L
+                else if (code == k2) sc += 2_000_000L
+                sc += hist[code].toLong()
+                scored.add((r to c) to sc)
             }
             if (oppWins.isNotEmpty()) {
                 if (oppWins.size == 1) return oppWins
                 // 对方有两个成五点：只能堵一个，优先堵攻防价值高的
                 return oppWins.sortedByDescending { p ->
-                    staticPointScore(p.first, p.second, side) + staticPointScore(p.first, p.second, opp)
+                    staticPointScore(p.first, p.second, side) + staticPointScore(p.first, p.second, opp) +
+                        (if (p.first * n + p.second == ttCode) 50_000_000L else 0L)
                 }.take(limit)
             }
             if (!anyNeighbor) return emptyList()
@@ -376,6 +428,139 @@ object GomokuAi {
                 }
             )
             return scored.take(limit).map { it.first }
+        }
+
+        private fun tickVcf() {
+            vcfNodes++
+            if (System.nanoTime() > vcfDeadlineNs) throw SearchAbort()
+        }
+
+        /** 落在 (r,c) 后，下一步己方立即成五的点（只可能位于经过 (r,c) 的四条线上）。 */
+        private fun winPointsAfter(r: Int, c: Int, side: Char): List<Pair<Int, Int>> {
+            val out = ArrayList<Pair<Int, Int>>(4)
+            val seen = BooleanArray(n * n)
+            for ((dr, dc) in DIRS) {
+                for (k in -4..4) {
+                    if (k == 0) continue
+                    val rr = r + dr * k; val cc = c + dc * k
+                    if (rr !in 0 until n || cc !in 0 until n) continue
+                    if (board[rr][cc] != GomokuRule.EMPTY || banned(side, rr, cc)) continue
+                    val key = rr * n + cc
+                    if (seen[key]) continue
+                    place(rr, cc, side)
+                    val win = winsAt(rr, cc, side)
+                    unplace(rr, cc)
+                    if (win) { seen[key] = true; out.add(rr to cc) }
+                }
+            }
+            return out
+        }
+
+        /** 生成所有“走完能形成冲四/活四”的候选，按威胁数与棋型排序。 */
+        private fun collectFourMoves(side: Char): List<Pair<Int, Int>> {
+            val scored = ArrayList<Pair<Pair<Int, Int>, Long>>()
+            for (r in 0 until n) for (c in 0 until n) {
+                if (board[r][c] != GomokuRule.EMPTY || banned(side, r, c)) continue
+                if (!hasSideNeighbor(board, r, c, side, 2)) continue
+                place(r, c, side)
+                val next = winPointsAfter(r, c, side)
+                unplace(r, c)
+                if (next.isEmpty()) continue
+                val attack = staticPointScore(r, c, side)
+                val score = next.size * 1_000_000L + attack + (if (next.size >= 2) 30_000_000L else 0L)
+                scored.add((r to c) to score)
+            }
+            scored.sortByDescending { it.second }
+            return scored.map { it.first }
+        }
+
+        /**
+         * 连续冲四算杀（VCF）：己方每一步都必须形成四（或直接成五），对手只能挡唯一成五点；
+         * 若一手形成两个成五点（活四/双四）对手无法同时封堵即胜。被对手反成五、或对手封堵点本身被禁手，
+         * 也按真实规则判断。
+         */
+        private fun vcf(side: Char, depth: Int): Boolean {
+            tickVcf()
+            if (findImmediateWins(board, side, banned).isNotEmpty()) return true
+            if (depth <= 0) return false
+            val opp = GomokuRule.opponent(side)
+            val fours = collectFourMoves(side)
+            for ((r, c) in fours) {
+                tickVcf()
+                place(r, c, side)
+                val success = try {
+                    if (winsAt(r, c, side)) true
+                    else if (findImmediateWins(board, opp, banned).isNotEmpty()) false
+                    else {
+                        val next = winPointsAfter(r, c, side)
+                        when {
+                            next.size >= 2 -> true
+                            next.size == 1 -> {
+                                val (br, bc) = next[0]
+                                if (banned(opp, br, bc)) true
+                                else {
+                                    place(br, bc, opp)
+                                    try {
+                                        if (winsAt(br, bc, opp)) false
+                                        else vcf(side, depth - 1)
+                                    } finally { unplace(br, bc) }
+                                }
+                            }
+                            else -> false
+                        }
+                    }
+                } finally {
+                    unplace(r, c)
+                }
+                if (success) return true
+            }
+            return false
+        }
+
+        /** 根节点 VCF：返回一条能强制成五的起手；找不到或在预算内未算完返回 null。 */
+        fun findVcfWin(): Pair<Int, Int>? {
+            val now = System.nanoTime()
+            if (now >= deadline) return null
+            val remain = (deadline - now).coerceAtLeast(1L)
+            vcfDeadlineNs = now + minOf(400_000_000L, remain * 2 / 5)
+            if (vcfDeadlineNs > deadline) vcfDeadlineNs = deadline
+            vcfNodes = 0
+            try {
+                val opp = oppSide
+                val fours = collectFourMoves(aiSide)
+                for ((r, c) in fours) {
+                    tickVcf()
+                    place(r, c, aiSide)
+                    val win = try {
+                        if (winsAt(r, c, aiSide)) true
+                        else if (findImmediateWins(board, opp, banned).isNotEmpty()) false
+                        else {
+                            val next = winPointsAfter(r, c, aiSide)
+                            when {
+                                next.size >= 2 -> true
+                                next.size == 1 -> {
+                                    val (br, bc) = next[0]
+                                    if (banned(opp, br, bc)) true
+                                    else {
+                                        place(br, bc, opp)
+                                        try {
+                                            if (winsAt(br, bc, opp)) false
+                                            else vcf(aiSide, VCF_DEPTH - 1)
+                                        } finally { unplace(br, bc) }
+                                    }
+                                }
+                                else -> false
+                            }
+                        }
+                    } finally {
+                        unplace(r, c)
+                    }
+                    if (win) return r to c
+                }
+            } catch (_: SearchAbort) {
+                return null
+            }
+            return null
         }
 
         fun searchRoot(rootCandidates: List<Pair<Int, Int>>, fallback: Pair<Int, Int>): Pair<Int, Int> {
@@ -443,7 +628,8 @@ object GomokuAi {
             }
 
             val limit = if (depth >= 4) 10 else if (depth >= 2) 8 else 6
-            val rawMoves = generateMoves(side, limit) ?: return WIN_SCORE - ply
+            val ttCode = if (ttMoveR >= 0) ttMoveR * n + ttMoveC else -1
+            val rawMoves = generateMoves(side, limit, ttCode, ply) ?: return WIN_SCORE - (ply + 1)
             if (rawMoves.isEmpty()) return evaluate(side)
             val moves: List<Pair<Int, Int>> = if (ttMoveR >= 0 && rawMoves.any { it.first == ttMoveR && it.second == ttMoveC }) {
                 listOf(ttMoveR to ttMoveC) + rawMoves.filter { !(it.first == ttMoveR && it.second == ttMoveC) }
@@ -451,6 +637,7 @@ object GomokuAi {
 
             var bestScore = -INF
             var bestMove: Pair<Int, Int>? = null
+            var cutoff = false
             for ((r, c) in moves) {
                 place(r, c, side)
                 val score: Long = if (winsAt(r, c, side)) WIN_SCORE - (ply + 1)
@@ -458,10 +645,19 @@ object GomokuAi {
                 unplace(r, c)
                 if (score > bestScore) { bestScore = score; bestMove = r to c }
                 if (score > alpha) alpha = score
-                if (alpha >= beta) break
+                if (alpha >= beta) {
+                    cutoff = true
+                    val code = r * n + c
+                    if (ply in 0 until 64) {
+                        val k = killer[ply]
+                        if (k[0] != code) { k[1] = k[0]; k[0] = code }
+                    }
+                    hist[code] = (hist[code] + depth * depth).coerceAtMost(1_000_000)
+                    break
+                }
                 if (alpha >= WIN_SCORE - 1000) break
             }
-            if (bestMove != null) {
+            if (bestMove != null && (!cutoff || bestScore >= beta0)) {
                 val oldDepth = ttDepth[idx]
                 if (ttKey[idx] != key || oldDepth <= depth) {
                     ttKey[idx] = key
@@ -469,7 +665,7 @@ object GomokuAi {
                     ttScore[idx] = adjustToTT(bestScore, ply)
                     ttFlag[idx] = when {
                         bestScore <= alphaOrig -> 2
-                        bestScore >= beta -> 1
+                        bestScore >= beta0 -> 1
                         else -> 0
                     }
                     ttMove[idx] = bestMove.first * n + bestMove.second

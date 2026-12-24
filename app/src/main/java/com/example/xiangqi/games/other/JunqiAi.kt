@@ -5,6 +5,8 @@ package com.example.xiangqi.games.other
  *  - 迭代加深 Alpha-Beta + Zobrist 置换表 + 杀手着法 + 历史启发 + 吃子静态搜索；
  *  - 明棋对局评估增强：动态子力（工兵对雷、炸弹对大子）、推进、行营安全/强子占营、
  *    大本营困子惩罚、军旗附近防守与逼近对方军旗的进攻压力；
+ *  - 位置评估补充：静态机动性、邻近己方棋子支援、工兵靠近敌雷、炸弹贴近敌方大子；
+ *  - 深层搜索使用保守的后期着法缩减（LMR），不缩减吃子/置换表/杀手着法，提高有效搜索深度；
  *  - 着法排序结合碰子收益、TT 最佳着法、杀手与历史分，搜索效率明显提升。
  */
 object JunqiAi {
@@ -33,6 +35,21 @@ object JunqiAi {
         it[JunqiRules.MINE] = 135
         it[JunqiRules.FLAG] = 0
     }
+
+    /** 预计算每个点的公路邻接点，避免评估热点里反复分配列表。 */
+    private val ROAD_NBS: Array<IntArray> = Array(JunqiRules.N) { i ->
+        JunqiRules.roadNeighbors(i / JunqiRules.COLS, i % JunqiRules.COLS).toIntArray()
+    }
+
+    /** 空棋盘上的静态可达点数，用于衡量棋子所在位置的机动性。 */
+    private fun staticMobility(pos: Int, type: Int): Int {
+        val probe = IntArray(JunqiRules.N)
+        probe[pos] = type
+        return JunqiRules.legalMoves(probe, 1).size
+    }
+
+    private val MOB_ENGINEER = IntArray(JunqiRules.N) { staticMobility(it, JunqiRules.ENGINEER) }
+    private val MOB_NORMAL = IntArray(JunqiRules.N) { staticMobility(it, JunqiRules.COMMANDER) }
 
     private val zPiece = Array(JunqiRules.N) { LongArray(25) }
     private val zSide: Long
@@ -104,7 +121,7 @@ object JunqiAi {
 
     private fun evaluate(board: IntArray, side: Int): Int {
         var mines1 = 0; var mines2 = 0; var eng1 = 0; var eng2 = 0
-        var high1 = 0; var high2 = 0
+        var high1 = 0; var high2 = 0; var mid1 = 0; var mid2 = 0
         var flag1 = -1; var flag2 = -1
         for (i in board.indices) {
             val code = board[i]
@@ -115,6 +132,7 @@ object JunqiAi {
                 JunqiRules.MINE -> if (s == 1) mines1++ else mines2++
                 JunqiRules.ENGINEER -> if (s == 1) eng1++ else eng2++
                 JunqiRules.COMMANDER, JunqiRules.ARMY -> if (s == 1) high1++ else high2++
+                JunqiRules.BRIGADE, JunqiRules.DIVISION -> if (s == 1) mid1++ else mid2++
                 JunqiRules.FLAG -> if (s == 1) flag1 = i else flag2 = i
             }
         }
@@ -130,19 +148,40 @@ object JunqiAi {
             val enemyMines = if (s == 1) mines2 else mines1
             val enemyEng = if (s == 1) eng2 else eng1
             val enemyHigh = if (s == 1) high2 else high1
+            val enemyMid = if (s == 1) mid2 else mid1
             when (t) {
-                JunqiRules.ENGINEER -> if (enemyMines > 0) v += 55 + enemyMines * 12
-                JunqiRules.BOMB -> when {
-                    enemyHigh > 0 -> v += 65
-                    else -> {
-                        var mid = false
-                        for (j in board.indices) {
-                            if (JunqiRules.side(board[j]) != -s) continue
-                            val et = JunqiRules.abs(board[j])
-                            if (et == JunqiRules.BRIGADE || et == JunqiRules.DIVISION) { mid = true; break }
+                JunqiRules.ENGINEER -> if (enemyMines > 0) {
+                    v += 55 + enemyMines * 12
+                    // 工兵越靠近敌方地雷，越容易尽早排雷、打开对方军旗防线。
+                    var nearest = 99
+                    for (j in board.indices) {
+                        if (JunqiRules.side(board[j]) == -s && JunqiRules.abs(board[j]) == JunqiRules.MINE) {
+                            val dist = kotlin.math.abs(i / JunqiRules.COLS - j / JunqiRules.COLS) +
+                                kotlin.math.abs(i % JunqiRules.COLS - j % JunqiRules.COLS)
+                            if (dist < nearest) nearest = dist
                         }
-                        if (mid) v += 30
                     }
+                    if (nearest < 99) v += (8 - nearest).coerceAtLeast(0) * 2
+                }
+                JunqiRules.BOMB -> when {
+                    enemyHigh > 0 -> {
+                        v += 65
+                        // 炸弹贴近敌方司令/军长时威慑更大。
+                        var nearest = 99
+                        for (j in board.indices) {
+                            val ec = board[j]
+                            if (JunqiRules.side(ec) != -s) continue
+                            val et = JunqiRules.abs(ec)
+                            if (et == JunqiRules.COMMANDER || et == JunqiRules.ARMY) {
+                                val dist = kotlin.math.abs(i / JunqiRules.COLS - j / JunqiRules.COLS) +
+                                    kotlin.math.abs(i % JunqiRules.COLS - j % JunqiRules.COLS)
+                                if (dist < nearest) nearest = dist
+                            }
+                        }
+                        if (nearest < 99) v += (5 - nearest).coerceAtLeast(0) * 4
+                    }
+                    enemyMid > 0 -> v += 30
+                    else -> {}
                 }
                 JunqiRules.MINE -> {
                     if (enemyEng == 0) v += 70
@@ -157,6 +196,10 @@ object JunqiAi {
                 JunqiRules.FLAG -> {}
                 else -> {}
             }
+            // 邻近己方棋子的互相接应，避免单子深入被白吃。
+            var adjOwn = 0
+            for (nb in ROAD_NBS[i]) if (JunqiRules.side(board[nb]) == s) adjOwn++
+            v += minOf(adjOwn, 3) * 2
             if (t != JunqiRules.FLAG && t != JunqiRules.MINE) {
                 val r = i / JunqiRules.COLS
                 val adv = if (s == 1) (JunqiRules.ROWS - 1 - r) else r
@@ -167,12 +210,17 @@ object JunqiAi {
                     else -> 4
                 }
                 v += adv * w
+                // 静态机动性：铁路枢纽、交叉口的棋子价值更高；行营/大本营按规则自然降低。
+                val mob = if (t == JunqiRules.ENGINEER) MOB_ENGINEER[i] else MOB_NORMAL[i]
+                v += minOf(mob, 12) * 2
                 if (JunqiRules.isCamp(i)) {
                     // 行营不可被攻击，强子占营价值更高。
                     v += 18 + if (t >= JunqiRules.BRIGADE) 14 else 0
                 }
                 // 大本营里的棋子不能移动，非军旗棋子被困是浪费。
                 if (JunqiRules.isHQ(i)) v -= 35
+                // 深入敌阵却没有任何己方接应，容易被围吃。
+                if (adv >= 4 && adjOwn == 0) v -= 10
                 // 逼近对方军旗：给能威胁军旗的棋子额外进攻压力。
                 val ef = if (s == 1) flag2 else flag1
                 if (ef >= 0) {
@@ -344,25 +392,45 @@ object JunqiAi {
         }
 
         val ordered = orderMoves(board, moves, side, ttMv, ply)
+        val k1 = if (ply < 64) killers[sideIdx(side)][ply][0] else -1
+        val k2 = if (ply < 64) killers[sideIdx(side)][ply][1] else -1
         var bestScore = -INF
         var bestMv = -1
         var cutoff = false
+        var moveIdx = 0
         for (m in ordered) {
+            val target = board[m.to]
+            val code = enc(m)
+            val quiet = target == 0
+            val tactical = !quiet || code == ttMv || code == k1 || code == k2
             val nb = board.copyOf()
             val res = JunqiRules.applyMove(nb, m)
             val sc = if (res.capturedFlag) MATE - (ply + 1)
-            else -negamax(nb, -side, depth - 1, ply + 1, -beta, -alpha)
-            if (sc > bestScore) { bestScore = sc; bestMv = enc(m) }
+            else {
+                val nextDepth = depth - 1
+                // 保守 LMR：只对离根较远、排序靠后的安静着法减 1 层；若减层后超过 alpha 立刻全深度重搜。
+                var reduction = 0
+                if (depth >= 3 && ply >= 3 && moveIdx >= 4 && !tactical) {
+                    reduction = if (depth >= 5 && moveIdx >= 12) 2 else 1
+                }
+                if (reduction == 0) {
+                    -negamax(nb, -side, nextDepth, ply + 1, -beta, -alpha)
+                } else {
+                    val reduced = -negamax(nb, -side, nextDepth - reduction, ply + 1, -beta, -alpha)
+                    if (reduced > alpha) -negamax(nb, -side, nextDepth, ply + 1, -beta, -alpha) else reduced
+                }
+            }
+            moveIdx++
+            if (sc > bestScore) { bestScore = sc; bestMv = code }
             if (sc > alpha) alpha = sc
             if (alpha >= beta) {
                 cutoff = true
                 val si = sideIdx(side)
-                val code = enc(m)
                 if (ply < 64) {
                     val k = killers[si][ply]
                     if (k[0] != code) { k[1] = k[0]; k[0] = code }
                 }
-                if (board[m.to] == 0) {
+                if (target == 0) {
                     history[si][code] = (history[si][code] + depth * depth * 25).coerceAtMost(90_000)
                 }
                 break

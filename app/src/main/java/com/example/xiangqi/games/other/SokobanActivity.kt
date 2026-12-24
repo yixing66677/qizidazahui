@@ -25,7 +25,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** 推箱子：100 个内置关卡（第 11～100 关由逆推生成保证有解），A* 负责提示和帮走，支持撤销、选关、进度记录与自动存档。 */
+/** 推箱子：500 个内置关卡（前 100 关保留，101～500 关由离线逆推生成并用 A* 筛选，4 箱→5 箱→6 箱逐步变难），A* 负责提示和帮走，支持撤销、选关、进度记录与自动存档。 */
 class SokobanActivity : AppCompatActivity() {
     companion object {
         fun start(c: Context) = c.startActivity(Intent(c, SokobanActivity::class.java))
@@ -44,7 +44,7 @@ class SokobanActivity : AppCompatActivity() {
     private lateinit var tvStatus: TextView
     private lateinit var dialogs: DialogManager
     private val undoStack = ArrayList<Triple<Int, IntArray, Int>>()
-    private var cleared = BooleanArray(100)
+    private var cleared = BooleanArray(SokobanLevels.all.size)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -118,11 +118,25 @@ class SokobanActivity : AppCompatActivity() {
 
     private fun chooseLevel() {
         if (busy || dialogs.isOpen) return
-        val items = SokobanLevels.all.mapIndexed { idx, lv ->
-            idx.toString() to (if (idx == levelIdx) "▶ " else "") + lv.name + (if (cleared.getOrElse(idx) { false }) " ✓" else "")
+        val total = SokobanLevels.all.size
+        val perChapter = 50
+        val title = "推箱子 · 选关（已通关 ${clearedCount()}/$total）"
+        val chapters = (0 until total step perChapter).map { start ->
+            val end = minOf(start + perChapter, total)
+            val got = (start until end).count { cleared.getOrElse(it) { false } }
+            val current = if (levelIdx in start until end) "▶ " else ""
+            start.toString() to "${current}第 ${start + 1}～$end 关 · 已通关 $got/${end - start}"
         }
-        dialogs.showListPanel("推箱子 · 选关（已通关 ${clearedCount()}/${SokobanLevels.all.size}）", items) { value ->
-            value.toIntOrNull()?.let { loadLevel(it) }
+        dialogs.showListPanel(title, chapters) { value ->
+            val start = value.toIntOrNull() ?: return@showListPanel
+            val end = minOf(start + perChapter, total)
+            val items = (start until end).map { idx ->
+                val lv = SokobanLevels.all[idx]
+                idx.toString() to ((if (idx == levelIdx) "▶ " else "") + lv.name + (if (cleared.getOrElse(idx) { false }) " ✓" else ""))
+            }
+            dialogs.showListPanel(title, items) { picked ->
+                picked.toIntOrNull()?.let { loadLevel(it) }
+            }
         }
     }
 
@@ -281,9 +295,9 @@ class SokobanActivity : AppCompatActivity() {
         val remain = boxes.count { !level.goals[it] }
         tvStatus.text = when {
             busy -> "电脑正在寻路…"
-            over -> "过关！共 $steps 步 · 已通关 ${clearedCount()}/100 · 点「下一关」或「选关」继续"
+            over -> "过关！共 $steps 步 · 已通关 ${clearedCount()}/${SokobanLevels.all.size} · 点「下一关」或「选关」继续"
             hintDir >= 0 -> "提示：向「${SokobanSolver.DIR_NAMES[hintDir]}」走（橙色箭头）"
-            else -> "${level.name} · 步数 $steps · 还有 $remain 个箱子没归位 · 已通关 ${clearedCount()}/100"
+            else -> "${level.name} · 步数 $steps · 还有 $remain 个箱子没归位 · 已通关 ${clearedCount()}/${SokobanLevels.all.size}"
         }
         persist()
     }

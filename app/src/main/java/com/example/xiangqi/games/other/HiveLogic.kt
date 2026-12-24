@@ -96,6 +96,28 @@ object HiveRules {
         return h
     }
 
+    /**
+     * 搜索专用轻量局面指纹：只用于置换表，不要求与落子顺序相关的外部格式兼容。
+     * 逐格混合后求和，因此与 cells 的插入顺序无关，且无需每次排序；包含叠子顺序与行动方。
+     */
+    fun searchKey(s: HiveState): Long {
+        var sum = 0L
+        for ((k, st) in s.cells) {
+            var h = mix64(k.toLong() * -0x61c8864680b583ebL + st.size.toLong())
+            for (id in st) h = mix64(h xor (id + 1).toLong())
+            sum += h
+        }
+        val side = if (s.turn == 0) 0x123456789abcdefL else -0x61c8864680b583ebL
+        return mix64(sum xor side)
+    }
+
+    private fun mix64(v: Long): Long {
+        var z = v + -0x61c8864680b583ebL
+        z = (z xor (z ushr 30)) * -0x40a7b892e31b1a47L
+        z = (z xor (z ushr 27)) * -0x6b2fb644ecceee15L
+        return z xor (z ushr 31)
+    }
+
     /** 清空并重新记录当前局面。读档后也调用它，保证历史计数从当前局面开始。 */
     fun resetRepetition(s: HiveState) {
         s.repCounts.clear()
@@ -345,7 +367,7 @@ object HiveRules {
     }
 }
 
-object HiveAi {
+private object HiveAiLegacy {
     private const val INF = 1_000_000
 
     private class Ctx(val deadline: Long) { var aborted = false }

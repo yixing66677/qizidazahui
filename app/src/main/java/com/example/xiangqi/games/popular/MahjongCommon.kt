@@ -42,9 +42,13 @@ object MahjongTiles {
         else -> Color.parseColor("#4A148C")
     }
 
-    /** 本地兜底 AI 出牌：向听数最小、进张最多，再优先孤张字牌/幺九。 */
-    fun chooseLocalDiscard(hand: List<Int>, meldCount: Int = -1, visible: IntArray? = null): Int =
-        MahjongShanten.chooseDiscard(hand, meldCount, visible)
+    /** 本地兜底 AI 出牌：向听数最小、进张最多，再优先孤张字牌/幺九与安全牌。 */
+    fun chooseLocalDiscard(
+        hand: List<Int>,
+        meldCount: Int = -1,
+        visible: IntArray? = null,
+        allowQuadAsTwoPairs: Boolean = true
+    ): Int = MahjongShanten.chooseDiscard(hand, meldCount, visible, allowQuadAsTwoPairs)
 }
 
 /** 国标麻将 JNI 算番库（直接复用官方 C++ MahjongFanCalculator 算法）。 */

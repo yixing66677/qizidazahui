@@ -14,6 +14,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import com.example.xiangqi.core.engine.EngineProcess
+import com.example.xiangqi.core.engine.EngineRuntime
 import com.example.xiangqi.core.engine.RemoteEngineClient
 import java.io.BufferedReader
 import java.io.BufferedWriter
@@ -36,6 +38,10 @@ class UCIEngine(private val context: Context) {
         const val TAG = "PikafishEngine"
     }
 
+    /** x86/x86_64 上改用 Fairy-Stockfish 下中国象棋；ARM64 继续用皮卡鱼。 */
+    private val useFairyX86: Boolean = EngineRuntime.isX86()
+    private var fairyProcess: EngineProcess? = null
+
     private var process: Process? = null
     private var toEngine: BufferedWriter? = null
     private var readerJob: Job? = null
@@ -57,7 +63,7 @@ class UCIEngine(private val context: Context) {
 
     /** 引擎自报名称（id name）。 */
     @Volatile
-    var engineName: String = "Pikafish"
+    var engineName: String = if (useFairyX86) "Fairy-Stockfish" else "Pikafish"
         private set
 
     /** 引擎作者信息（id author）。 */
@@ -87,15 +93,30 @@ class UCIEngine(private val context: Context) {
                 return@withContext
             }
             if (running) return@withContext
-            PikafishHelper.prepareEngineFiles(context)
-
-            Log.i(TAG, "准备启动引擎[来源=${PikafishHelper.binarySource}]: " +
-                    "${PikafishHelper.binaryFile.absolutePath} " +
-                    "exists=${PikafishHelper.binaryFile.exists()} canExec=${PikafishHelper.binaryFile.canExecute()}")
             val p = try {
-                PikafishHelper.startProcess()
+                if (useFairyX86) {
+                    val fp = EngineProcess(
+                        EngineRuntime.FAIRY_LIB,
+                        listOf(EngineRuntime.XIANGQI_NNUE_ASSET),
+                        EngineRuntime.XIANGQI_X86_FAIRY_DIR
+                    )
+                    fp.prepare(context)
+                    fairyProcess = fp
+                    Log.i(TAG, "准备启动引擎[来源=${fp.binarySource}]: " +
+                            "${fp.binaryFile.absolutePath} " +
+                            "exists=${fp.binaryFile.exists()} canExec=${fp.binaryFile.canExecute()}")
+                    fp.startProcess()
+                } else {
+                    PikafishHelper.prepareEngineFiles(context)
+
+                    Log.i(TAG, "准备启动引擎[来源=${PikafishHelper.binarySource}]: " +
+                            "${PikafishHelper.binaryFile.absolutePath} " +
+                            "exists=${PikafishHelper.binaryFile.exists()} canExec=${PikafishHelper.binaryFile.canExecute()}")
+                    PikafishHelper.startProcess()
+                }
             } catch (e: Exception) {
                 // 启动失败（多为 SELinux/权限），保持未运行状态，由上层提示
+                fairyProcess = null
                 running = false
                 Log.e(TAG, "引擎进程启动失败", e)
                 return@withContext
@@ -111,18 +132,33 @@ class UCIEngine(private val context: Context) {
             sendCommand("uci")
             val uciok = withTimeoutOrNull(15_000) { uciokDeferred?.await() } != null
 
-            // 指定 NNUE 权重文件（与二进制同目录），保证能正确加载评估
+            // 指定权重与引擎选项
             val threads = currentThreads()
-            sendCommand("setoption name EvalFile value ${PikafishHelper.nnueFile.absolutePath}")
-            // 多线程 + 哈希缓存：提升搜索速度与棋力
-            sendCommand("setoption name Threads value $threads")
-            sendCommand("setoption name Hash value 512")
-            sendCommand("setoption name MultiPV value $multiPV")
-            // 皮卡鱼棋规：亚规（世界象棋规则），让引擎自身识别长将/长捉并避免循环违规
-            sendCommand("setoption name Repetition Rule value AsianRule")
-            sendCommand("setoption name Sixty Move Rule value true")
-            currentMultiPV = multiPV
-            Log.i(TAG, "引擎选项 Threads=$threads Hash=512MB MultiPV=$multiPV")
+            if (useFairyX86) {
+                val fp = fairyProcess
+                // 先确定变种，再交给 EvalFile 按文件名前缀选择 xiangqi 专用网络
+                sendCommand("setoption name UCI_Variant value xiangqi")
+                if (fp != null) {
+                    sendCommand("setoption name EvalFile value ${fp.fileInWork(EngineRuntime.XIANGQI_NNUE_ASSET).absolutePath}")
+                }
+                sendCommand("setoption name Threads value $threads")
+                sendCommand("setoption name Hash value 256")
+                sendCommand("setoption name MultiPV value $multiPV")
+                currentMultiPV = multiPV
+                Log.i(TAG, "引擎选项(Fairy x86) Variant=xiangqi Threads=$threads Hash=256MB MultiPV=$multiPV")
+            } else {
+                // 指定 NNUE 权重文件（与二进制同目录），保证能正确加载评估
+                sendCommand("setoption name EvalFile value ${PikafishHelper.nnueFile.absolutePath}")
+                // 多线程 + 哈希缓存：提升搜索速度与棋力
+                sendCommand("setoption name Threads value $threads")
+                sendCommand("setoption name Hash value 512")
+                sendCommand("setoption name MultiPV value $multiPV")
+                // 皮卡鱼棋规：亚规（世界象棋规则），让引擎自身识别长将/长捉并避免循环违规
+                sendCommand("setoption name Repetition Rule value AsianRule")
+                sendCommand("setoption name Sixty Move Rule value true")
+                currentMultiPV = multiPV
+                Log.i(TAG, "引擎选项 Threads=$threads Hash=512MB MultiPV=$multiPV")
+            }
 
             readyokDeferred = CompletableDeferred()
             sendCommand("isready")
@@ -294,6 +330,13 @@ class UCIEngine(private val context: Context) {
         if (running) sendCommand("stop")
     }
 
+    private fun destroyLocalProcess(proc: Process?) {
+        try {
+            if (useFairyX86) fairyProcess?.destroyProcess(proc) else PikafishHelper.destroyProcess(proc)
+        } catch (_: Exception) {
+        }
+    }
+
     /**
      * 优雅退出：发送 quit，等待进程结束，兜底强制销毁。
      * 用于新局重置与 APP 退出，防止后台残留。
@@ -315,10 +358,11 @@ class UCIEngine(private val context: Context) {
                 while (process?.isAlive == true) delay(50)
                 true
             }
-            if (exited == null) PikafishHelper.destroyProcess(process)
+            if (exited == null) destroyLocalProcess(process)
             readerJob?.cancel()
             running = false
             process = null
+            fairyProcess = null
             toEngine = null
         }
     }
@@ -339,6 +383,7 @@ class UCIEngine(private val context: Context) {
             bestmoveDeferred?.complete("(none)")
             running = false
             process = null
+            fairyProcess = null
             toEngine = null
             return
         }
@@ -348,9 +393,10 @@ class UCIEngine(private val context: Context) {
         }
         bestmoveDeferred?.complete("(none)")
         readerJob?.cancel()
-        PikafishHelper.destroyProcess(process)
+        destroyLocalProcess(process)
         running = false
         process = null
+        fairyProcess = null
         toEngine = null
     }
 
