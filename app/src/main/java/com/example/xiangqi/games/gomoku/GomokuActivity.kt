@@ -25,7 +25,9 @@ import com.example.xiangqi.labelForDepth
 import com.example.xiangqi.online.OnlineGame
 import com.example.xiangqi.online.OnlineGameController
 import com.example.xiangqi.online.OnlineSession
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * 五子棋主界面：棋盘 + GomokuGameManager + 内置 AI(GomokuAi) + DialogManager。
@@ -163,6 +165,7 @@ class GomokuActivity : AppCompatActivity() {
             setHintDepth = { game.hintDepth = it },
             getState = { game.saveState() },
             applySnapshot = { s ->
+                cancelThinking()
                 game.loadState(s, rule)
                 game.blackIsComputer = false
                 game.whiteIsComputer = false
@@ -174,6 +177,7 @@ class GomokuActivity : AppCompatActivity() {
             isMyTurn = { onlineController?.meFirst?.let { (game.turn == GomokuRule.BLACK) == it } ?: false },
             canUndo = { game.canUndo() },
             performHint = { runHintNow() },
+            computeSharedHint = { depth -> computeSharedHint(depth) },
             performUndoSteps = { },
             resumeDeadPhase = { },
             isDeadPhase = { false },
@@ -250,6 +254,7 @@ class GomokuActivity : AppCompatActivity() {
 
     private fun cancelThinking() {
         generation++
+        onlineController?.cancelRemoteAiHint()
         if (busy) {
             engine.cancelThink()
             setBusy(false)
@@ -430,25 +435,122 @@ class GomokuActivity : AppCompatActivity() {
         lifecycleScope.launch {
             val gen = generation
             setBusy(true)
-            // 提示用常驻 Figrid：BOARD 把当前局面喂进去、“该走方(人类)”标 1，引擎替人类算一手
-            val side = game.turn
-            val ms = figridMs(game.hintDepth)
-            val raw = engine.think(
-                GomokuRule.toPiskvorkBoard(game.board, side),
-                PlayLevel.MoveTime(ms)
-            )
-            if (gen != generation) return@launch
-            var pos = raw?.let { GomokuRule.parsePiskvorkMove(it, game.board.size) }
-            if (pos == null || !GomokuRule.canPlace(game.board, pos.first, pos.second) || game.isForbiddenMove(pos.first, pos.second)) {
-                // 引擎未返回或给出禁手时，改用内置 AI，并同样过滤连珠禁手点（黑方禁手只限制黑棋）
-                pos = GomokuAi.bestMoveWithForbidden(game.board, side) { who, r, c -> game.isForbiddenMoveFor(who, r, c) }
+            var fromPeerAi = false
+            var pos: Pair<Int, Int>? = null
+            if (onlineMode && OnlineSession.canUsePeerAi()) {
+                val remote = onlineController?.requestRemoteAiHint()
+                if (gen != generation) return@launch
+                if (onlineController?.isEnded() == true) { setBusy(false); return@launch }
+                if (!remote.isNullOrBlank()) {
+                    val p = parseRemotePos(remote, game.board.size)
+                    val checkBoard = snapshotBoard()
+                    if (p != null && GomokuRule.canPlace(checkBoard, p.first, p.second) &&
+                        !isForbiddenOn(checkBoard, game.turn, p.first, p.second, rule)) {
+                        fromPeerAi = true
+                        pos = p
+                    } else {
+                        toast("对方 AI 返回的着法无效，回退本机引擎")
+                    }
+                } else {
+                    toast("对方 AI 暂不可用，回退本机引擎")
+                }
+            }
+            if (pos == null) {
+                // 提示用常驻 Figrid：BOARD 把当前局面喂进去、“该走方(人类)”标 1，引擎替人类算一手
+                val side = game.turn
+                val ms = figridMs(game.hintDepth)
+                val stateBeforeLocal = game.saveState()
+                val boardForEngine = snapshotBoard()
+                val raw = engine.think(
+                    GomokuRule.toPiskvorkBoard(boardForEngine, side),
+                    PlayLevel.MoveTime(ms)
+                )
+                if (gen != generation) return@launch
+                if (onlineController?.isEnded() == true) { setBusy(false); return@launch }
+                val stateChanged = stateBeforeLocal != game.saveState()
+                val boardSnapshot = if (stateChanged) snapshotBoard() else boardForEngine
+                var localPos = if (stateChanged) null
+                else raw?.let { GomokuRule.parsePiskvorkMove(it, boardSnapshot.size) }
+                if (localPos == null || !GomokuRule.canPlace(boardSnapshot, localPos.first, localPos.second) ||
+                    isForbiddenOn(boardSnapshot, side, localPos.first, localPos.second, rule)) {
+                    // 引擎未返回或给出禁手时，改用内置 AI，并同样过滤连珠禁手点（黑方禁手只限制黑棋）
+                    val sideForAi = if (stateChanged) game.turn else side
+                    localPos = GomokuAi.bestMoveWithForbidden(boardSnapshot, sideForAi) { who, r, c ->
+                        isForbiddenOn(boardSnapshot, who, r, c, rule)
+                    }
+                }
+                pos = localPos
             }
             setBusy(false)
             if (gen != generation) return@launch
-            if (pos == null) { toast("没有可提示的合法落点"); return@launch }
-            toast("提示：建议落子 (${pos.first + 1},${pos.second + 1})")
-            doHumanMove(pos.first, pos.second)
+            val chosen = pos
+            if (chosen == null) { toast("没有可提示的合法落点"); return@launch }
+            val prefix = if (fromPeerAi) "提示（对方 AI）：" else "提示："
+            toast("${prefix}建议落子 (${chosen.first + 1},${chosen.second + 1})")
+            doHumanMove(chosen.first, chosen.second)
         }
+    }
+
+    private fun snapshotBoard(): Array<CharArray> =
+        Array(game.board.size) { r -> game.board[r].clone() }
+
+    /** 与 GomokuGameManager.isForbiddenMoveFor 同规则，但在指定副本上判断，不碰实时棋盘。 */
+    private fun isForbiddenOn(
+        board: Array<CharArray>,
+        side: Char,
+        r: Int,
+        c: Int,
+        ruleValue: Int
+    ): Boolean {
+        if (!GomokuRule.canPlace(board, r, c)) return true
+        if (ruleValue != GomokuRule.RULE_RENJU || side != GomokuRule.BLACK) return false
+        board[r][c] = GomokuRule.BLACK
+        val forbidden = GomokuRule.renjuForbiddenReason(board, r, c) != null
+        board[r][c] = GomokuRule.EMPTY
+        return forbidden
+    }
+
+    /** 联机对端返回格式：`"r,c"`（0 基）。 */
+    private fun parseRemotePos(raw: String, size: Int): Pair<Int, Int>? {
+        val parts = raw.trim().split(",")
+        if (parts.size != 2) return null
+        val r = parts[0].trim().toIntOrNull() ?: return null
+        val c = parts[1].trim().toIntOrNull() ?: return null
+        if (r !in 0 until size || c !in 0 until size) return null
+        return r to c
+    }
+
+    /** ARM 端替 x86 对端计算提示；只用棋盘深拷贝计算并返回 `"r,c"`，不操作棋盘。 */
+    private suspend fun computeSharedHint(depth: Int): String? {
+        if (game.result() != GomokuResult.Playing) return null
+        if (!engine.isRunning()) engine.start()
+        val stateBefore = game.saveState()
+        val n = game.board.size
+        val side = game.turn
+        val ruleSnapshot = rule
+        val board = snapshotBoard()
+        val result = withContext(Dispatchers.IO) {
+            var best: Pair<Int, Int>? = null
+            if (engine.isRunning()) {
+                val raw = engine.think(
+                    GomokuRule.toPiskvorkBoard(board, side),
+                    PlayLevel.MoveTime(figridMs(depth.coerceIn(1, 32)))
+                )
+                val parsed = raw?.let { GomokuRule.parsePiskvorkMove(it, n) }
+                if (parsed != null && GomokuRule.canPlace(board, parsed.first, parsed.second) &&
+                    !isForbiddenOn(board, side, parsed.first, parsed.second, ruleSnapshot)) {
+                    best = parsed
+                }
+            }
+            if (best == null) {
+                best = GomokuAi.bestMoveWithForbidden(board, side) { who, r, c ->
+                    isForbiddenOn(board, who, r, c, ruleSnapshot)
+                }
+            }
+            best?.let { "${it.first},${it.second}" }
+        }
+        if (stateBefore != game.saveState()) return null
+        return result
     }
 
     private fun onBack() {

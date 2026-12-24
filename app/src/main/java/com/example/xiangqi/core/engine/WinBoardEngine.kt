@@ -2,6 +2,7 @@ package com.example.xiangqi.core.engine
 
 import android.content.Context
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -57,11 +58,15 @@ class WinBoardEngine(
     override suspend fun start() = lifecycleLock.withLock {
         withContext(Dispatchers.IO) {
             if (running) return@withContext
-            process.prepare(context)
             val p = try {
+                process.prepare(context)
                 process.startProcess()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 running = false
+                proc = null
+                toEngine = null
                 Log.e(logTag, "引擎进程启动失败", e)
                 return@withContext
             }

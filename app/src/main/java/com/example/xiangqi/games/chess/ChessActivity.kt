@@ -27,7 +27,9 @@ import com.example.xiangqi.labelForDepth
 import com.example.xiangqi.online.OnlineGame
 import com.example.xiangqi.online.OnlineGameController
 import com.example.xiangqi.online.OnlineSession
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * 国际象棋主界面：串联棋盘 View、ChessGameManager、Stockfish(UciEngine)、DialogManager。
@@ -147,6 +149,7 @@ class ChessActivity : AppCompatActivity() {
             setHintDepth = { game.hintDepth = it },
             getState = { game.saveState() },
             applySnapshot = { s ->
+                cancelThinking()
                 game.loadState(s)
                 game.whiteIsComputer = false
                 game.blackIsComputer = false
@@ -159,6 +162,7 @@ class ChessActivity : AppCompatActivity() {
             isMyTurn = { onlineController?.meFirst?.let { game.isWhiteTurn() == it } ?: false },
             canUndo = { game.canUndo() },
             performHint = { runHintNow() },
+            computeSharedHint = { depth -> computeSharedHint(depth) },
             performUndoSteps = { },
             resumeDeadPhase = { },
             isDeadPhase = { false },
@@ -207,6 +211,7 @@ class ChessActivity : AppCompatActivity() {
 
     private fun cancelThinking() {
         generation++
+        onlineController?.cancelRemoteAiHint()
         if (busy) {
             engine.cancelThink()
             setBusy(false)
@@ -388,18 +393,72 @@ class ChessActivity : AppCompatActivity() {
         lifecycleScope.launch {
             val gen = generation
             setBusy(true)
-            val best = engine.think(game.currentFen(), PlayLevel.Depth(game.hintDepth))
-            if (gen != generation) return@launch
-            setBusy(false)
-            val move = best?.let { parseUci(it) }
-            if (move != null) {
-                val piece = game.state.board[move.fromRow][move.fromCol]
-                toast("提示：${pieceName(piece)} ${best}")
-                doHumanMove(move)
-            } else {
-                toast("引擎未返回提示")
+            var fromPeerAi = false
+            var move: ChessMove? = null
+            if (onlineMode && OnlineSession.canUsePeerAi()) {
+                val remote = onlineController?.requestRemoteAiHint()
+                if (gen != generation) return@launch
+                if (onlineController?.isEnded() == true) { setBusy(false); return@launch }
+                if (!remote.isNullOrBlank()) {
+                    val m = validatedMove(remote)
+                    if (m != null) {
+                        fromPeerAi = true
+                        move = m
+                    } else {
+                        toast("对方 AI 返回的着法无效，回退本机引擎")
+                    }
+                } else {
+                    toast("对方 AI 暂不可用，回退本机引擎")
+                }
             }
+            if (move == null) {
+                val best = engine.think(game.currentFen(), PlayLevel.Depth(game.hintDepth))
+                if (gen != generation) return@launch
+                if (onlineController?.isEnded() == true) { setBusy(false); return@launch }
+                move = best?.let { validatedMove(it) }
+                if (move == null) {
+                    setBusy(false)
+                    toast("引擎未返回提示")
+                    return@launch
+                }
+                if (!fromPeerAi) {
+                    val piece = game.state.board[move.fromRow][move.fromCol]
+                    toast("提示：${pieceName(piece)} ${ChessRule.moveToUci(move)}")
+                }
+            }
+            if (gen != generation) return@launch
+            if (onlineController?.isEnded() == true) { setBusy(false); return@launch }
+            val chosen = move ?: return@launch
+            setBusy(false)
+            if (fromPeerAi) {
+                val piece = game.state.board[chosen.fromRow][chosen.fromCol]
+                toast("提示（对方 AI）：${pieceName(piece)} ${ChessRule.moveToUci(chosen)}")
+            }
+            doHumanMove(chosen)
         }
+    }
+
+    /** 校验对端返回的 UCI 着法确实是当前局面的合法着法。 */
+    private fun validatedMove(uci: String): ChessMove? {
+        val clean = uci.trim().lowercase()
+        if (!Regex("^[a-h][1-8][a-h][1-8][qrbn]?$").matches(clean)) return null
+        val m = parseUci(clean) ?: return null
+        if (m.fromRow !in 0..7 || m.fromCol !in 0..7 || m.toRow !in 0..7 || m.toCol !in 0..7) return null
+        return if (m in game.legalMovesFor(m.fromRow, m.fromCol)) m else null
+    }
+
+    /** ARM 端替 x86 对端计算提示；只返回 UCI 着法，不操作棋盘。 */
+    private suspend fun computeSharedHint(depth: Int): String? {
+        if (game.result() != ChessResult.Playing) return null
+        if (!engine.isRunning()) engine.start()
+        if (!engine.isRunning()) return null
+        val fen = game.currentFen()
+        val best = withContext(Dispatchers.IO) {
+            engine.think(fen, PlayLevel.Depth(depth.coerceIn(1, 32)))
+        }
+        if (fen != game.currentFen()) return null
+        val move = best?.let { validatedMove(it) } ?: return null
+        return ChessRule.moveToUci(move)
     }
 
     private fun onBack() {

@@ -2,6 +2,7 @@ package com.example.xiangqi.core.engine
 
 import android.content.Context
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -43,6 +44,7 @@ class GtpEngine(
     private val thinkLock = Mutex()
 
     @Volatile private var running = false
+    @Volatile private var startFailed = false
     @Volatile private var nameStr = "KataGo"
     @Volatile private var threadsOverride: Int? = null
     @Volatile private var moveDeferred: CompletableDeferred<String>? = null
@@ -53,6 +55,8 @@ class GtpEngine(
     private fun remoteOn(): Boolean = RemoteEngineClient.isEnabled(context)
 
     override fun isRunning() = running || remoteOn()
+    /** 本地引擎启动失败且没有配置后端：此时提示/电脑走棋应明确不可用，而不是反复等超时。 */
+    fun isUnavailable(): Boolean = startFailed && !remoteOn()
     override fun engineName() = nameStr
     override fun setThreads(n: Int) { threadsOverride = n.coerceIn(1, Runtime.getRuntime().availableProcessors()) }
 
@@ -73,21 +77,28 @@ class GtpEngine(
     override suspend fun start() = lifecycleLock.withLock {
         if (remoteOn()) {
             running = true
+            startFailed = false
             nameStr = "后端 · KataGo"
             Log.i(logTag, "检测到全局后端地址，跳过本地 KataGo，改走后端推理")
             return@withLock
         }
         withContext(Dispatchers.IO) {
             if (running) return@withContext
-            process.prepare(context)
-            File(process.workDir, "gtp.cfg").writeText(configText)
-            val model = process.fileInWork(modelAsset).absolutePath
-            val cfg = File(process.workDir, "gtp.cfg").absolutePath
-            val cmd = listOf(process.binaryFile.absolutePath, "gtp", "-model", model, "-config", cfg)
+            startFailed = false
             val p = try {
+                process.prepare(context)
+                File(process.workDir, "gtp.cfg").writeText(configText)
+                val model = process.fileInWork(modelAsset).absolutePath
+                val cfg = File(process.workDir, "gtp.cfg").absolutePath
+                val cmd = listOf(process.binaryFile.absolutePath, "gtp", "-model", model, "-config", cfg)
                 ProcessBuilder(cmd).directory(process.workDir).redirectErrorStream(true).start()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 running = false
+                startFailed = true
+                proc = null
+                toEngine = null
                 Log.e(logTag, "KataGo 启动失败", e)
                 return@withContext
             }

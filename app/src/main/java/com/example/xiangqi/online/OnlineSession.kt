@@ -9,6 +9,7 @@ import android.os.Handler
 import android.os.Looper
 import com.example.xiangqi.MainActivity
 import com.example.xiangqi.EngineLevel
+import com.example.xiangqi.core.engine.EngineRuntime
 import com.example.xiangqi.games.chess.ChessActivity
 import com.example.xiangqi.games.go.GoActivity
 import com.example.xiangqi.games.gomoku.GomokuActivity
@@ -96,6 +97,12 @@ interface OnlineListener {
     fun onUndoAnswer(id: Int, allow: Boolean) {}
     fun onHintRequest(id: Int, levelLabel: String) {}
     fun onHintAnswer(id: Int, allow: Boolean) {}
+    /** 对方平台/AI 共享开关更新。 */
+    fun onPeerAiUpdated() {}
+    /** x86 请求使用本机 ARM AI 计算提示（仅 ARM 且已允许共享时会收到）。 */
+    fun onPeerAiHintRequest(id: Int, gameId: String, depth: Int) {}
+    /** 对方 ARM AI 返回的提示着法；ok=false 或 move 为空表示失败/不可用。 */
+    fun onPeerAiHintAnswer(id: Int, ok: Boolean, move: String) {}
     fun onNewGameRequest(id: Int, depth: Int, label: String) {}
     fun onNewGameAnswer(id: Int, allow: Boolean) {}
     fun onNewGameStart(depth: Int, requesterFirst: Boolean) {}
@@ -108,6 +115,63 @@ interface OnlineListener {
 interface OnlineTransport {
     fun send(line: String)
     fun close()
+}
+
+data class OnlineAppInfo(val versionName: String, val debuggable: Boolean)
+
+data class OnlinePeerInfo(val versionName: String, val debuggable: Boolean)
+
+/** 对端平台与 AI 共享开关（旧版客户端无该信息时为 null）。 */
+data class OnlinePeerAi(val platform: String, val switchEnabled: Boolean)
+
+/**
+ * 联机 AI 共享策略：
+ * - 仅“ARM 端允许共享 + x86 端开启使用”同时满足时，x86 才能调用 ARM 端 AI；
+ * - 双方都是 x86（或都是 ARM、旧版无平台信息）时一律不生效，走各自本地/内置兜底。
+ */
+object OnlineAiPolicy {
+    const val X86 = "x86"
+    const val ARM = "arm"
+
+    fun normalizePlatform(raw: String?): String? = when (raw?.trim()?.lowercase()) {
+        X86, "x86_64" -> X86
+        ARM, "arm64", "arm64-v8a", "aarch64" -> ARM
+        else -> null
+    }
+
+    fun canUsePeerAi(localPlatform: String, localSwitch: Boolean, peer: OnlinePeerAi?): Boolean {
+        val local = normalizePlatform(localPlatform)
+        val remote = normalizePlatform(peer?.platform)
+        return local == X86 && localSwitch && remote == ARM && peer?.switchEnabled == true
+    }
+
+    fun canShareAiWithPeer(localPlatform: String, localSwitch: Boolean, peer: OnlinePeerAi?): Boolean {
+        val local = normalizePlatform(localPlatform)
+        val remote = normalizePlatform(peer?.platform)
+        return local == ARM && localSwitch && remote == X86 && peer?.switchEnabled == true
+    }
+}
+
+/**
+ * 联机版本策略：
+ * - 只有双方都是正式版（debuggable=false）时，才要求 versionName 完全一致；
+ * - 任意一方是测试版（debuggable=true）时，不限制版本号；
+ * - 旧版客户端没有 ver/dbg 字段时按未知处理并放行，保证旧测试包仍能联机。
+ */
+object OnlineVersionPolicy {
+    fun isCompatible(local: OnlineAppInfo, remote: OnlinePeerInfo?): Boolean {
+        if (remote == null) return true
+        if (local.debuggable || remote.debuggable) return true
+        val localVer = local.versionName.trim()
+        val remoteVer = remote.versionName.trim()
+        if (localVer.isEmpty() || remoteVer.isEmpty()) return true
+        return localVer == remoteVer
+    }
+
+    fun mismatchMessage(local: OnlineAppInfo, remote: OnlinePeerInfo?): String {
+        val remoteVer = remote?.versionName?.trim().orEmpty().ifEmpty { "未知" }
+        return "版本不一致：双方都是正式版时需要版本号一致（本机 ${local.versionName}，对方 $remoteVer）"
+    }
 }
 
 private class StreamTransport(
@@ -191,6 +255,9 @@ object OnlineSession {
     var roomConfig: OnlineRoomConfig? = null
         private set
     private var pendingConfig: OnlineRoomConfig? = null
+    @Volatile private var localAppInfo: OnlineAppInfo = OnlineAppInfo("", true)
+    @Volatile private var localAiSwitch: Boolean = false
+    @Volatile private var peerAi: OnlinePeerAi? = null
 
     val chatLog = ArrayList<ChatLine>()
 
@@ -216,6 +283,74 @@ object OnlineSession {
         pendingConfig = config
     }
 
+    fun configureLocalAppInfo(info: OnlineAppInfo) {
+        localAppInfo = info
+    }
+
+    private fun localPlatform(): String =
+        if (EngineRuntime.isX86()) OnlineAiPolicy.X86 else OnlineAiPolicy.ARM
+
+    /** 大厅初始化时设置本机开关（不主动发消息）。 */
+    fun configureLocalAiSwitch(enabled: Boolean) {
+        localAiSwitch = enabled
+    }
+
+    /** 大厅里切换开关：更新本机状态，已连接时立即同步给对端。 */
+    fun setLocalAiSwitch(enabled: Boolean) {
+        if (localAiSwitch == enabled) return
+        localAiSwitch = enabled
+        if (connected) sendRaw(appendLocalAppInfo(JSONObject().put("t", "ai_cfg")).toString())
+    }
+
+    fun isLocalAiSwitchOn(): Boolean = localAiSwitch
+    fun peerPlatform(): String? = peerAi?.let { OnlineAiPolicy.normalizePlatform(it.platform) }
+    fun isPeerAiSwitchOn(): Boolean = peerAi?.switchEnabled == true
+
+    /** 本机 x86 且开关开启、对端确为 ARM 且允许共享时，才可使用对方 AI。 */
+    fun canUsePeerAi(): Boolean = OnlineAiPolicy.canUsePeerAi(localPlatform(), localAiSwitch, peerAi)
+
+    /** 本机确为 ARM 且开关开启、对端确为 x86 时，才允许代算提示。 */
+    fun canShareAiWithPeer(): Boolean = OnlineAiPolicy.canShareAiWithPeer(localPlatform(), localAiSwitch, peerAi)
+
+    private fun appendLocalAppInfo(o: JSONObject): JSONObject =
+        o.put("ver", localAppInfo.versionName)
+            .put("dbg", localAppInfo.debuggable)
+            .put("plat", localPlatform())
+            .put("ai", localAiSwitch)
+
+    private fun updatePeerAi(o: JSONObject) {
+        if (!o.has("plat")) return
+        val platform = OnlineAiPolicy.normalizePlatform(o.optString("plat", "")) ?: return
+        peerAi = OnlinePeerAi(platform, o.optBoolean("ai", false))
+    }
+
+    private fun peerInfoOf(o: JSONObject): OnlinePeerInfo? {
+        if (!o.has("ver") || !o.has("dbg")) return null
+        val version = o.optString("ver", "").trim()
+        if (version.isEmpty()) return null
+        return OnlinePeerInfo(version, o.optBoolean("dbg", false))
+    }
+
+    /** 版本不一致时通知本机并稍等片刻再关闭连接，确保 reject 消息能发到对面。 */
+    private fun rejectByVersion(remote: OnlinePeerInfo?, sendReject: Boolean) {
+        val gen = generation
+        if (sendReject) {
+            val reject = JSONObject().put("t", "reject").put("reason", "version")
+            sendRaw(appendLocalAppInfo(reject).toString())
+        }
+        val message = OnlineVersionPolicy.mismatchMessage(localAppInfo, remote)
+        connected = false
+        peerJoined = false
+        roomConfig = null
+        peerAi = null
+        listener?.onNetError(message)
+        main.postDelayed({
+            if (gen != generation) return@postDelayed
+            closeTransport()
+            stopHostServers()
+        }, 300)
+    }
+
     /** 会话是否仍在进行（连接存在）。 */
     fun isActive(): Boolean = connected
 
@@ -228,6 +363,7 @@ object OnlineSession {
         connected = false
         peerJoined = false
         roomConfig = null
+        peerAi = null
         chatLog.clear()
         isHost = false
         nextId = 1
@@ -255,6 +391,7 @@ object OnlineSession {
         connected = false
         peerJoined = false
         roomConfig = null
+        peerAi = null
         isHost = false
         chatLog.clear()
     }
@@ -424,31 +561,33 @@ object OnlineSession {
         connected = false
         peerJoined = false
         transport = null
+        peerAi = null
         stopHostServers()
         listener?.onPeerLeft()
     }
 
     private fun sendRoom() {
         val cfg = pendingConfig ?: return
-        sendRaw(JSONObject().put("t", "room").also {
+        val room = JSONObject().put("t", "room").also {
             it.put("game", cfg.gameId)
             it.put("rule", cfg.rule)
             it.put("size", cfg.size)
             it.put("hint", cfg.hintDepth)
-        }.toString())
+        }
+        sendRaw(appendLocalAppInfo(room).toString())
     }
 
     /** 房主开始对局：发送配置 + 随机先后手结果（hostFirst）。 */
     fun sendStart(config: OnlineRoomConfig, hostFirst: Boolean) {
         roomConfig = config
-        sendRaw(JSONObject()
+        val start = JSONObject()
             .put("t", "start")
             .put("game", config.gameId)
             .put("rule", config.rule)
             .put("size", config.size)
             .put("hint", config.hintDepth)
             .put("hostFirst", hostFirst)
-            .toString())
+        sendRaw(appendLocalAppInfo(start).toString())
     }
 
     // ---------------- UDP 局域网发现 ----------------
@@ -606,6 +745,25 @@ object OnlineSession {
         sendRaw(JSONObject().put("t", "hint_ans").put("id", id).put("ok", allow).toString())
     }
 
+    /** x86 请求对端 ARM 端用自己的 AI 引擎代算一手提示。 */
+    fun requestAiHint(gameId: String, depth: Int): Int {
+        val id = nextId()
+        val req = JSONObject()
+            .put("t", "ai_hint_req")
+            .put("id", id)
+            .put("game", gameId)
+            .put("depth", depth)
+        sendRaw(appendLocalAppInfo(req).toString())
+        return id
+    }
+
+    fun answerAiHint(id: Int, allow: Boolean, move: String?) {
+        val ans = JSONObject().put("t", "ai_hint_ans").put("id", id).put("ok", allow)
+        val clean = move?.trim()?.take(64)
+        if (!clean.isNullOrEmpty()) ans.put("move", clean)
+        sendRaw(appendLocalAppInfo(ans).toString())
+    }
+
     fun requestNewGame(depth: Int, label: String): Int {
         val id = nextId()
         sendRaw(JSONObject().put("t", "new_req").put("id", id).put("depth", depth).put("label", label).toString())
@@ -644,6 +802,12 @@ object OnlineSession {
         val o = try { JSONObject(line) } catch (_: Exception) { return }
         when (o.optString("t")) {
             "room" -> {
+                val remote = peerInfoOf(o)
+                if (!OnlineVersionPolicy.isCompatible(localAppInfo, remote)) {
+                    rejectByVersion(remote, sendReject = true)
+                    return
+                }
+                updatePeerAi(o)
                 val cfg = OnlineRoomConfig(
                     gameId = o.optString("game", OnlineGame.XIANGQI.id),
                     rule = o.optInt("rule", 0),
@@ -652,14 +816,32 @@ object OnlineSession {
                 )
                 roomConfig = cfg
                 peerJoined = true
-                sendRaw(JSONObject().put("t", "joined").toString())
+                sendRaw(appendLocalAppInfo(JSONObject().put("t", "joined")).toString())
                 listener?.onRoomInfo(cfg)
+                listener?.onPeerAiUpdated()
             }
             "joined" -> {
+                val remote = peerInfoOf(o)
+                if (!OnlineVersionPolicy.isCompatible(localAppInfo, remote)) {
+                    rejectByVersion(remote, sendReject = true)
+                    return
+                }
+                updatePeerAi(o)
                 peerJoined = true
+                listener?.onPeerAiUpdated()
                 listener?.onPeerJoined()
             }
+            "ai_cfg" -> {
+                updatePeerAi(o)
+                listener?.onPeerAiUpdated()
+            }
+            "reject" -> {
+                if (o.optString("reason") == "version") {
+                    rejectByVersion(peerInfoOf(o), sendReject = false)
+                }
+            }
             "start" -> {
+                updatePeerAi(o)
                 val cfg = OnlineRoomConfig(
                     gameId = o.optString("game", OnlineGame.XIANGQI.id),
                     rule = o.optInt("rule", 0),
@@ -680,6 +862,19 @@ object OnlineSession {
             "undo_ans" -> listener?.onUndoAnswer(o.optInt("id", 0), o.optBoolean("ok", false))
             "hint_req" -> listener?.onHintRequest(o.optInt("id", 0), o.optString("label", ""))
             "hint_ans" -> listener?.onHintAnswer(o.optInt("id", 0), o.optBoolean("ok", false))
+            "ai_hint_req" -> {
+                updatePeerAi(o)
+                listener?.onPeerAiHintRequest(
+                    o.optInt("id", 0),
+                    o.optString("game", ""),
+                    o.optInt("depth", EngineLevel.ADVANCED.depth)
+                )
+            }
+            "ai_hint_ans" -> listener?.onPeerAiHintAnswer(
+                o.optInt("id", 0),
+                o.optBoolean("ok", false),
+                o.optString("move", "")
+            )
             "new_req" -> listener?.onNewGameRequest(o.optInt("id", 0), o.optInt("depth", EngineLevel.ADVANCED.depth), o.optString("label", ""))
             "new_ans" -> listener?.onNewGameAnswer(o.optInt("id", 0), o.optBoolean("ok", false))
             "new_start" -> listener?.onNewGameStart(o.optInt("depth", EngineLevel.ADVANCED.depth), o.optBoolean("requesterFirst", true))

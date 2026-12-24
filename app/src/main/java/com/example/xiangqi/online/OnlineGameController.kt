@@ -13,6 +13,7 @@ import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.lifecycleScope
 import com.example.xiangqi.DialogManager
 import com.example.xiangqi.OptionRow
 import com.example.xiangqi.OnlineMenuAction
@@ -20,6 +21,11 @@ import com.example.xiangqi.R
 import com.example.xiangqi.i18n.I18nAlertDialog
 import com.example.xiangqi.i18n.Toast
 import com.example.xiangqi.labelForDepth
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Random
 
 /**
@@ -41,6 +47,8 @@ class OnlineGameController(
     private val isMyTurn: () -> Boolean,
     private val canUndo: () -> Boolean,
     private val performHint: () -> Unit,
+    /** ARM 端替 x86 对手计算提示：只计算并返回着法串，不落子；失败返回 null。 */
+    private val computeSharedHint: (suspend (Int) -> String?)? = null,
     private val performUndoSteps: (Int) -> Unit,
     private val resumeDeadPhase: () -> Unit,
     private val isDeadPhase: () -> Boolean,
@@ -64,6 +72,10 @@ class OnlineGameController(
     private var awaitingUndoId: Int? = null
     private var awaitingHintId: Int? = null
     private var awaitingNewGameId: Int? = null
+    private var awaitingRemoteAiHintId: Int? = null
+    private var remoteAiHintDeferred: CompletableDeferred<String?>? = null
+    private var peerAiHintBusy = false
+    private var peerAiHintJob: Job? = null
     private var pendingNewDepth = 0
     private val snapshotHistory = ArrayList<String>()
     private val requestDialogs = ArrayList<AlertDialog>()
@@ -90,6 +102,7 @@ class OnlineGameController(
 
     fun dispose() {
         disposed = true
+        cancelRemoteAiHint()
         OnlineSession.clearListener(this)
         for (d in requestDialogs.toList()) {
             try { d.dismiss() } catch (_: Exception) {}
@@ -104,7 +117,9 @@ class OnlineGameController(
 
     fun isEnded(): Boolean = ended
     fun markEnded() { ended = true }
-    fun isBusyWaiting(): Boolean = awaitingUndoId != null || awaitingHintId != null || awaitingNewGameId != null
+    fun isBusyWaiting(): Boolean =
+        awaitingUndoId != null || awaitingHintId != null || awaitingNewGameId != null ||
+            awaitingRemoteAiHintId != null
 
     private fun toast(msg: String) {
         Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show()
@@ -236,6 +251,82 @@ class OnlineGameController(
         performHint()
     }
 
+    // ---------------- ARM / x86 联机 AI 共享 ----------------
+
+    /**
+     * x86 端调用：满足“本机 x86 开关开启 + 对端 ARM 开关允许”时请求对端代算提示。
+     * 未满足条件、对端拒绝/失败/超时/断线都返回 null，由调用方安全回退本地或内置 AI。
+     */
+    suspend fun requestRemoteAiHint(): String? {
+        if (disposed || ended) return null
+        if (!OnlineSession.connected || !OnlineSession.canUsePeerAi()) return null
+        if (awaitingRemoteAiHintId != null) return null
+        val id = OnlineSession.requestAiHint(kind.id, getHintDepth())
+        val deferred = CompletableDeferred<String?>()
+        awaitingRemoteAiHintId = id
+        remoteAiHintDeferred = deferred
+        return try {
+            withTimeoutOrNull(REMOTE_AI_HINT_TIMEOUT_MS) { deferred.await() }
+        } finally {
+            if (awaitingRemoteAiHintId == id) {
+                awaitingRemoteAiHintId = null
+                remoteAiHintDeferred = null
+            }
+        }
+    }
+
+    /** 取消未返回的远端提示请求，并中止正在替对端计算的任务。 */
+    fun cancelRemoteAiHint() {
+        val id = awaitingRemoteAiHintId
+        awaitingRemoteAiHintId = null
+        val deferred = remoteAiHintDeferred
+        remoteAiHintDeferred = null
+        if (id != null) deferred?.complete(null)
+        peerAiHintJob?.cancel()
+        peerAiHintJob = null
+        peerAiHintBusy = false
+    }
+
+    override fun onPeerAiHintAnswer(id: Int, ok: Boolean, move: String) {
+        if (disposed || id != awaitingRemoteAiHintId) return
+        val deferred = remoteAiHintDeferred
+        awaitingRemoteAiHintId = null
+        remoteAiHintDeferred = null
+        val result = if (ok) move.trim().ifEmpty { null } else null
+        deferred?.complete(result)
+    }
+
+    override fun onPeerAiHintRequest(id: Int, gameId: String, depth: Int) {
+        if (disposed || ended || kind.id != gameId || !OnlineSession.canShareAiWithPeer()) {
+            OnlineSession.answerAiHint(id, false, null)
+            return
+        }
+        val calc = computeSharedHint
+        if (calc == null || peerAiHintBusy) {
+            OnlineSession.answerAiHint(id, false, null)
+            return
+        }
+        peerAiHintBusy = true
+        toast("对方 x86 玩家请求使用本机 AI 计算提示…")
+        peerAiHintJob = activity.lifecycleScope.launch {
+            var move: String? = null
+            try {
+                move = calc(depth.coerceIn(1, 32))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                move = null
+            } finally {
+                peerAiHintBusy = false
+                peerAiHintJob = null
+                if (!disposed && OnlineSession.connected) {
+                    OnlineSession.answerAiHint(id, move != null, move)
+                }
+            }
+            if (!disposed) toast(if (move != null) "已向对方返回本机 AI 提示" else "本机 AI 未能给出提示")
+        }
+    }
+
     override fun onNewGameAnswer(id: Int, allow: Boolean) {
         if (disposed || awaitingNewGameId != id) return
         awaitingNewGameId = null
@@ -245,6 +336,7 @@ class OnlineGameController(
 
     override fun onNewGameStart(depth: Int, requesterFirst: Boolean) {
         if (disposed) return
+        cancelRemoteAiHint()
         awaitingUndoId = null
         awaitingHintId = null
         awaitingNewGameId = null
@@ -258,6 +350,7 @@ class OnlineGameController(
     }
 
     private fun startNewGameAsRequester(depth: Int) {
+        cancelRemoteAiHint()
         val requesterFirst = Random().nextBoolean()
         awaitingUndoId = null
         awaitingHintId = null
@@ -411,6 +504,7 @@ class OnlineGameController(
     }
 
     private fun cancelPendingRequests() {
+        cancelRemoteAiHint()
         awaitingUndoId = null
         awaitingHintId = null
         awaitingNewGameId = null
@@ -549,5 +643,9 @@ class OnlineGameController(
             }
         tv.text = text
         scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
+    }
+
+    companion object {
+        private const val REMOTE_AI_HINT_TIMEOUT_MS = 300_000L
     }
 }

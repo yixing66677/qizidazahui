@@ -2,6 +2,7 @@ package com.example.xiangqi.core.engine
 
 import android.content.Context
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -64,17 +65,21 @@ class EdaxEngine(
         }
         withContext(Dispatchers.IO) {
             if (running) return@withContext
-            process.prepare(context)
-            val evalPath = process.fileInWork("eval.dat").absolutePath
-            val cmd = listOf(
-                process.binaryFile.absolutePath,
-                "-edax", "-n", currentThreads().toString(), "-q",
-                "-book-usage", "off", "-eval-file", evalPath
-            )
             val p = try {
+                process.prepare(context)
+                val evalPath = process.fileInWork("eval.dat").absolutePath
+                val cmd = listOf(
+                    process.binaryFile.absolutePath,
+                    "-edax", "-n", currentThreads().toString(), "-q",
+                    "-book-usage", "off", "-eval-file", evalPath
+                )
                 ProcessBuilder(cmd).directory(process.workDir).redirectErrorStream(true).start()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 running = false
+                proc = null
+                toEngine = null
                 Log.e(logTag, "Edax 启动失败", e)
                 return@withContext
             }

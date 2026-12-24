@@ -26,7 +26,9 @@ import com.example.xiangqi.labelForDepth
 import com.example.xiangqi.online.OnlineGame
 import com.example.xiangqi.online.OnlineGameController
 import com.example.xiangqi.online.OnlineSession
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * 围棋主界面：GoBoardView + GoGameManager + KataGo(GtpEngine) + DialogManager。
@@ -112,7 +114,7 @@ class GoActivity : AppCompatActivity() {
 
         lifecycleScope.launch {
             engine.start()
-            if (!engine.isRunning()) toast("KataGo 引擎启动失败")
+            if (engine.isUnavailable() && !onlineMode) toast("当前设备没有可用的围棋 AI 引擎")
         }
     }
 
@@ -146,7 +148,9 @@ class GoActivity : AppCompatActivity() {
             isMyTurn = { onlineController?.meFirst?.let { (game.turn == GoRule.BLACK) == it } ?: false },
             canUndo = { game.canUndo() },
             performHint = { runHintNow() },
+            computeSharedHint = { depth -> computeSharedHint(depth) },
             performUndoSteps = { steps ->
+                cancelThinking()
                 var done = 0
                 while (done < steps && game.canUndo()) {
                     game.undoForHuman()
@@ -177,9 +181,11 @@ class GoActivity : AppCompatActivity() {
             exitApp = { doExit() },
             onLeaveMatch = { finish() },
             applyGoPlay = { r, c ->
+                cancelThinking()
                 if (game.play(r, c)) { refreshBoard(); checkOnlineGoResult() }
             },
             applyGoPass = {
+                cancelThinking()
                 game.pass()
                 refreshBoard()
                 if (game.isDeadPhase()) {
@@ -252,6 +258,7 @@ class GoActivity : AppCompatActivity() {
 
     private fun cancelThinking() {
         generation++
+        onlineController?.cancelRemoteAiHint()
         if (busy) {
             engine.cancelThink()
             setBusy(false)
@@ -415,6 +422,8 @@ class GoActivity : AppCompatActivity() {
     private fun onHint() {
         if (onlineMode) {
             if (game.isDeadPhase()) { toast("死子确认阶段不能请求提示"); return }
+            val canRemote = OnlineSession.canUsePeerAi()
+            if (engine.isUnavailable() && !canRemote) { toast("当前设备没有可用的围棋 AI 引擎，无法使用提示"); return }
             if (!busy && !game.editMode) onlineController?.requestHint()
             return
         }
@@ -422,6 +431,7 @@ class GoActivity : AppCompatActivity() {
         if (game.result() != null) { toast(game.result()!!); return }
         if (game.isDeadPhase()) { toast("死子确认阶段不能请求提示"); return }
         if (game.isComputerTurn()) { toast("轮到电脑，无需提示"); return }
+        if (engine.isUnavailable()) { toast("当前设备没有可用的围棋 AI 引擎，无法使用提示"); return }
         runHintNow()
     }
 
@@ -429,14 +439,49 @@ class GoActivity : AppCompatActivity() {
         if (busy || game.editMode) return
         if (game.result() != null) { toast(game.result()!!); return }
         if (game.isDeadPhase()) { toast("死子确认阶段不能请求提示"); return }
+        val canRemote = onlineMode && OnlineSession.canUsePeerAi()
+        if (!canRemote && engine.isUnavailable()) { toast("当前设备没有可用的围棋 AI 引擎，无法使用提示"); return }
         lifecycleScope.launch {
             val gen = generation
             setBusy(true)
-            val raw = engine.think(game.gtpCommands(), PlayLevel.Depth(game.hintDepth))
-            if (gen != generation) return@launch
+            var fromPeerAi = false
+            var raw: String? = null
+            if (canRemote) {
+                val remote = onlineController?.requestRemoteAiHint()
+                if (gen != generation) return@launch
+                if (onlineController?.isEnded() == true) { setBusy(false); return@launch }
+                if (!remote.isNullOrBlank()) {
+                    raw = remote
+                    fromPeerAi = true
+                } else {
+                    toast("对方 AI 暂不可用，回退本机引擎")
+                }
+            }
+            if (fromPeerAi && raw != null) {
+                val isPass = raw.equals("pass", true)
+                val mv = if (isPass) null else GoRule.parseGtp(raw)
+                if (!isPass && (mv == null || !game.canPlay(mv.row, mv.col))) {
+                    toast("对方 AI 返回的着法无效，回退本机引擎")
+                    raw = null
+                    fromPeerAi = false
+                }
+            }
+            if (raw == null) {
+                if (engine.isUnavailable()) {
+                    setBusy(false)
+                    toast(if (canRemote) "对方 AI 暂不可用，且本机没有可用的围棋 AI 引擎"
+                    else "当前设备没有可用的围棋 AI 引擎，无法使用提示")
+                    return@launch
+                }
+                raw = engine.think(game.gtpCommands(), PlayLevel.Depth(game.hintDepth))
+                if (gen != generation) return@launch
+                if (onlineController?.isEnded() == true) { setBusy(false); return@launch }
+            }
             setBusy(false)
-            if (raw != null && raw.equals("pass", true)) {
-                toast("提示：停一手（pass）")
+            if (raw == null) { toast("暂无提示"); return@launch }
+            val prefix = if (fromPeerAi) "提示（对方 AI）：" else "提示："
+            if (raw.equals("pass", true)) {
+                toast("${prefix}停一手（pass）")
                 game.pass()
                 refreshBoard()
                 if (onlineMode) {
@@ -450,11 +495,32 @@ class GoActivity : AppCompatActivity() {
                 }
                 return@launch
             }
-            val mv = raw?.let { GoRule.parseGtp(it) }
-            if (mv == null || !game.canPlay(mv.row, mv.col)) { toast("暂无提示"); return@launch }
-            toast("提示：${GoRule.toGtp(mv)}")
+            val mv = GoRule.parseGtp(raw)
+            if (mv == null || !game.canPlay(mv.row, mv.col)) {
+                toast(if (engine.isUnavailable()) "当前设备没有可用的围棋 AI 引擎，无法使用提示" else "暂无提示")
+                return@launch
+            }
+            toast("$prefix${GoRule.toGtp(mv)}")
             doHumanMove(mv.row, mv.col)
         }
+    }
+
+    /** ARM 端替 x86 对端计算提示；返回 GTP 坐标或 "pass"，不操作棋盘。 */
+    private suspend fun computeSharedHint(depth: Int): String? {
+        if (game.result() != null || game.isDeadPhase()) return null
+        if (!engine.isRunning()) engine.start()
+        if (!engine.isRunning()) return null
+        val before = game.saveState()
+        val commands = game.gtpCommands()
+        val raw = withContext(Dispatchers.IO) {
+            engine.think(commands, PlayLevel.Depth(depth.coerceIn(1, 32)))
+        }
+        if (before != game.saveState()) return null
+        if (raw == null) return null
+        if (raw.equals("pass", true)) return "pass"
+        val mv = GoRule.parseGtp(raw) ?: return null
+        if (!game.canPlay(mv.row, mv.col)) return null
+        return GoRule.toGtp(mv)
     }
 
     private fun onBack() {
@@ -641,6 +707,7 @@ class GoActivity : AppCompatActivity() {
         if (game.isDeadPhase()) return
         if (game.result() != null) { toast(game.result()!!); return }
         if (!game.isComputerTurn()) return
+        if (engine.isUnavailable()) { toast("当前设备没有可用的围棋 AI 引擎，电脑无法走棋"); return }
         lifecycleScope.launch {
             val gen = generation
             setBusy(true)
@@ -649,9 +716,13 @@ class GoActivity : AppCompatActivity() {
                 if (game.isDeadPhase()) break
                 if (game.result() != null) { toast(game.result()!!); break }
                 if (!game.isComputerTurn()) break
+                if (engine.isUnavailable()) { toast("当前设备没有可用的围棋 AI 引擎，电脑无法走棋"); break }
                 val raw = engine.think(game.gtpCommands(), PlayLevel.Depth(game.computerDepth))
                 if (gen != generation) break
-                if (raw == null) { toast("引擎未返回着法"); break }
+                if (raw == null) {
+                    toast(if (engine.isUnavailable()) "当前设备没有可用的围棋 AI 引擎，电脑无法走棋" else "引擎未返回着法")
+                    break
+                }
                 if (raw.equals("resign", true)) {
                     game.finishByResign(game.turn)
                     val r = game.result()

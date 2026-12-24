@@ -37,12 +37,8 @@ class EngineProcess(
         workDir = File(context.filesDir, subDirName)
         if (!workDir.exists()) workDir.mkdirs()
 
-        // 复制权重/数据文件（覆盖安装 APK 后会自动刷新为新版资产）
-        for (asset in assetFiles) {
-            EngineAssetCache.copyAssetIfNeeded(context, asset, File(workDir, asset))
-        }
-
-        // 解析可执行体
+        // 先解析可执行体，再复制权重/数据文件。
+        // x86_64 等缺少本地引擎的架构会先在这里失败，避免白白复制几百 MB 权重后才抛异常。
         val native = File(context.applicationInfo.nativeLibraryDir, nativeLibName)
         if (native.exists()) {
             binaryFile = native
@@ -53,6 +49,11 @@ class EngineProcess(
             chmod(fallback)
             binaryFile = fallback
             binarySource = "filesDir(chmod)"
+        }
+
+        // 复制权重/数据文件（覆盖安装 APK 后会自动刷新为新版资产）
+        for (asset in assetFiles) {
+            EngineAssetCache.copyAssetIfNeeded(context, asset, File(workDir, asset))
         }
     }
 

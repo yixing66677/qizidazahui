@@ -27,7 +27,9 @@ import com.example.xiangqi.labelForDepth
 import com.example.xiangqi.online.OnlineGame
 import com.example.xiangqi.online.OnlineGameController
 import com.example.xiangqi.online.OnlineSession
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * 将棋主界面：ShogiBoardView(含持子盘) + ShogiGameManager + 引擎(UciEngine, USI) + DialogManager。
@@ -164,6 +166,7 @@ class ShogiActivity : AppCompatActivity() {
             setHintDepth = { game.hintDepth = it },
             getState = { game.saveState() },
             applySnapshot = { s ->
+                cancelThinking()
                 game.loadState(s)
                 game.senteIsComputer = false
                 game.goteIsComputer = false
@@ -176,6 +179,7 @@ class ShogiActivity : AppCompatActivity() {
             isMyTurn = { onlineController?.meFirst?.let { game.isSenteTurn() == it } ?: false },
             canUndo = { game.canUndo() },
             performHint = { runHintNow() },
+            computeSharedHint = { depth -> computeSharedHint(depth) },
             performUndoSteps = { },
             resumeDeadPhase = { },
             isDeadPhase = { false },
@@ -224,6 +228,7 @@ class ShogiActivity : AppCompatActivity() {
 
     private fun cancelThinking() {
         generation++
+        onlineController?.cancelRemoteAiHint()
         if (busy) {
             engine.cancelThink()
             setBusy(false)
@@ -393,15 +398,58 @@ class ShogiActivity : AppCompatActivity() {
         lifecycleScope.launch {
             val gen = generation
             setBusy(true)
-            val raw = engine.think(game.currentSfen(), PlayLevel.Depth(game.hintDepth))
-            if (gen != generation) return@launch
-            val m = raw?.let { ShogiRule.parseUci(it) }
+            var fromPeerAi = false
+            var m: ShogiMove? = null
+            if (onlineMode && OnlineSession.canUsePeerAi()) {
+                val remote = onlineController?.requestRemoteAiHint()
+                if (gen != generation) return@launch
+                if (onlineController?.isEnded() == true) { setBusy(false); return@launch }
+                if (!remote.isNullOrBlank()) {
+                    val parsed = validatedMove(remote)
+                    if (parsed != null) {
+                        fromPeerAi = true
+                        m = parsed
+                    } else {
+                        toast("对方 AI 返回的着法无效，回退本机引擎")
+                    }
+                } else {
+                    toast("对方 AI 暂不可用，回退本机引擎")
+                }
+            }
+            if (m == null) {
+                val raw = engine.think(game.currentSfen(), PlayLevel.Depth(game.hintDepth))
+                if (gen != generation) return@launch
+                if (onlineController?.isEnded() == true) { setBusy(false); return@launch }
+                m = raw?.let { validatedMove(it) }
+            }
             setBusy(false)
-            if (m == null) { toast("暂无提示"); return@launch }
-            if (!game.play(m)) { toast("引擎提示着法不符合当前规则"); return@launch }
-            toast("提示：${ShogiRule.moveToUci(m)}")
+            val move = m
+            if (move == null) { toast("暂无提示"); return@launch }
+            if (!game.play(move)) { toast("引擎提示着法不符合当前规则"); return@launch }
+            val prefix = if (fromPeerAi) "提示（对方 AI）：" else "提示："
+            toast("$prefix${ShogiRule.moveToUci(move)}")
             afterHumanMove()
         }
+    }
+
+    /** 校验对端返回的 USI 着法确实是当前局面的合法着法。 */
+    private fun validatedMove(raw: String): ShogiMove? {
+        val m = ShogiRule.parseUci(raw.trim()) ?: return null
+        return if (m in game.allLegalMoves()) m else null
+    }
+
+    /** ARM 端替 x86 对端计算提示；只返回 USI 着法，不操作棋盘。 */
+    private suspend fun computeSharedHint(depth: Int): String? {
+        if (game.result() != ShogiResult.Playing) return null
+        if (!engine.isRunning()) engine.start()
+        if (!engine.isRunning()) return null
+        val sfen = game.currentSfen()
+        val raw = withContext(Dispatchers.IO) {
+            engine.think(sfen, PlayLevel.Depth(depth.coerceIn(1, 32)))
+        }
+        if (sfen != game.currentSfen()) return null
+        val move = validatedMove(raw ?: return null) ?: return null
+        return ShogiRule.moveToUci(move)
     }
 
     private fun onBack() {

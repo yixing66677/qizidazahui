@@ -3,6 +3,7 @@ package com.example.xiangqi.games.draughts
 import android.content.Context
 import com.example.xiangqi.core.engine.EngineProcess
 import com.example.xiangqi.core.engine.RemoteEngineClient
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -54,12 +55,12 @@ class ScanEngine(context: Context) {
                 val remote = RemoteEngineClient.scan(ctx, scanVar, posStr, moveSeconds)
                 return@withContext remote?.let { parseMove(it, rules, board, side) }
             }
-            if (!prepared) {
-                engine.prepare(ctx)
-                prepared = true
-            }
             var proc: Process? = null
             try {
+                if (!prepared) {
+                    engine.prepare(ctx)
+                    prepared = true
+                }
                 val pb = ProcessBuilder(engine.binaryFile.absolutePath, "hub")
                 pb.directory(engine.workDir)
                 pb.redirectErrorStream(true)
@@ -129,6 +130,8 @@ class ScanEngine(context: Context) {
                 proc = null
                 if (moveStr.isNullOrBlank() || moveStr == "none" || moveStr == "pass") return@withContext null
                 parseMove(moveStr, rules, board, side)
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
                 null
             } finally {

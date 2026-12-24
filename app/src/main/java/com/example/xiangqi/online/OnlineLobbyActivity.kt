@@ -4,6 +4,7 @@ import android.Manifest
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
@@ -25,6 +26,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.example.xiangqi.EngineLevel
 import com.example.xiangqi.R
+import com.example.xiangqi.core.engine.EngineRuntime
 import com.example.xiangqi.games.gomoku.GomokuRule
 import com.example.xiangqi.i18n.I18nAlertDialog
 import com.example.xiangqi.i18n.Toast
@@ -49,6 +51,10 @@ class OnlineLobbyActivity : AppCompatActivity(), OnlineListener {
     private var statusText = "选择连接方式与棋种后，创建或加入房间。"
     private var remoteConfig: OnlineRoomConfig? = null
     private var launchedGame = false
+    private var localAiSwitch = true
+    private val isX86: Boolean get() = EngineRuntime.isX86()
+    private lateinit var btnAiShare: TextView
+    private lateinit var aiShareHint: TextView
     private var foundRooms = ArrayList<FoundRoom>()
     private var pendingBtAction: (() -> Unit)? = null
 
@@ -89,6 +95,12 @@ class OnlineLobbyActivity : AppCompatActivity(), OnlineListener {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val pkgInfo = packageManager.getPackageInfo(packageName, 0)
+        val debuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        OnlineSession.configureLocalAppInfo(OnlineAppInfo(pkgInfo.versionName.orEmpty(), debuggable))
+        localAiSwitch = getSharedPreferences(AI_PREFS, MODE_PRIVATE)
+            .getBoolean(aiPrefKey(), true)
+        OnlineSession.configureLocalAiSwitch(localAiSwitch)
         OnlineSession.attachListener(this)
         buildUi()
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
@@ -167,6 +179,17 @@ class OnlineLobbyActivity : AppCompatActivity(), OnlineListener {
         root.addView(btnGame, wideParams(top = 0))
         root.addView(btnHint, wideParams(top = dp(8f)))
         root.addView(btnSize, wideParams(top = dp(8f)))
+
+        root.addView(sectionLabel("AI 引擎共享"))
+        btnAiShare = wideButton("") { toggleAiShare() }
+        root.addView(btnAiShare, wideParams())
+        aiShareHint = TextView(this).apply {
+            setTextColor(0xFFE8D9B8.toInt())
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setLineSpacing(0f, 1.15f)
+            setPadding(dp(4f), dp(6f), dp(4f), 0)
+        }
+        root.addView(aiShareHint, wideParams())
 
         btnHostCreate = wideButton("创建局域网房间") { onHostCreateClicked() }
         root.addView(btnHostCreate, wideParams(top = dp(14f)))
@@ -306,6 +329,62 @@ class OnlineLobbyActivity : AppCompatActivity(), OnlineListener {
 
         btnCancel.visibility = if (phase != Phase.IDLE) View.VISIBLE else View.GONE
         statusView.text = statusText
+        refreshAiSwitchUi()
+    }
+
+    private fun aiPrefKey(): String =
+        if (isX86) "x86_use_arm_ai" else "arm_allow_x86_ai"
+
+    private fun toggleAiShare() {
+        localAiSwitch = !localAiSwitch
+        getSharedPreferences(AI_PREFS, MODE_PRIVATE).edit()
+            .putBoolean(aiPrefKey(), localAiSwitch).apply()
+        OnlineSession.setLocalAiSwitch(localAiSwitch)
+        refreshUi()
+        if (localAiSwitch && phase != Phase.IDLE) {
+            val peer = OnlineSession.peerPlatform()
+            if (isX86 && peer == OnlineAiPolicy.X86) {
+                toast("对方也是 x86 平台，该开关不会生效，将回退本机引擎/内置 AI")
+            } else if (!isX86 && peer == OnlineAiPolicy.ARM) {
+                toast("对方也是 ARM 平台，该开关只对 x86 对端生效")
+            }
+        }
+    }
+
+    private fun refreshAiSwitchUi() {
+        val peer = OnlineSession.peerPlatform()
+        val peerAi = OnlineSession.isPeerAiSwitchOn()
+        if (isX86) {
+            btnAiShare.text = "使用 ARM 平台用户的 AI 引擎：${if (localAiSwitch) "开启" else "关闭"}"
+            setToggle(btnAiShare, localAiSwitch)
+            aiShareHint.text = when {
+                phase == Phase.IDLE || peer == null ->
+                    "开启后，若对端是 ARM 且对方允许共享，联机提示会调用对方的 AI 引擎计算；" +
+                        "对方未允许、对方也是 x86 或调用失败时，自动回退本机引擎/内置 AI。"
+                peer == OnlineAiPolicy.X86 ->
+                    "对端也是 x86 平台：此开关不生效，提示只能使用本机引擎/内置 AI 兜底。"
+                peer == OnlineAiPolicy.ARM && !localAiSwitch ->
+                    "对端是 ARM，但你已关闭此开关：提示使用本机引擎/内置 AI。"
+                peer == OnlineAiPolicy.ARM && !peerAi ->
+                    "对端是 ARM，但对方未允许共享：提示使用本机引擎/内置 AI。"
+                else ->
+                    "对端是 ARM 且已允许共享：联机提示将调用对方的 AI 引擎计算。"
+            }
+        } else {
+            btnAiShare.text = "允许 x86 平台用户使用我的 AI 引擎：${if (localAiSwitch) "开启" else "关闭"}"
+            setToggle(btnAiShare, localAiSwitch)
+            aiShareHint.text = when {
+                phase == Phase.IDLE || peer == null ->
+                    "开启后，若对端是 x86 且你同意其提示请求，对方可调用本机 AI 引擎计算着法；" +
+                        "本机只计算并返回提示，不会自动走子。对方也是 ARM 时此开关不生效。"
+                peer == OnlineAiPolicy.ARM ->
+                    "对端也是 ARM 平台：此开关不生效。"
+                !localAiSwitch ->
+                    "对端是 x86，但你已关闭此开关：对方不能使用本机 AI。"
+                else ->
+                    "对端是 x86 且你已允许：对方可在你同意提示请求后调用本机 AI 引擎计算。"
+            }
+        }
     }
 
     private fun currentConfig(): OnlineRoomConfig {
@@ -639,6 +718,11 @@ class OnlineLobbyActivity : AppCompatActivity(), OnlineListener {
         finish()
     }
 
+    override fun onPeerAiUpdated() {
+        if (isFinishing) return
+        refreshUi()
+    }
+
     override fun onPeerLeft() {
         if (isFinishing || launchedGame) return
         if (phase == Phase.IDLE) return
@@ -654,5 +738,9 @@ class OnlineLobbyActivity : AppCompatActivity(), OnlineListener {
         statusText = message
         refreshUi()
         toast(message)
+    }
+
+    companion object {
+        private const val AI_PREFS = "online_ai_share"
     }
 }

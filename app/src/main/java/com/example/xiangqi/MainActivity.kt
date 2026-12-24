@@ -16,7 +16,9 @@ import com.example.xiangqi.core.engine.EngineRuntime
 import com.example.xiangqi.online.OnlineGame
 import com.example.xiangqi.online.OnlineGameController
 import com.example.xiangqi.online.OnlineSession
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * 主界面。
@@ -170,6 +172,7 @@ class MainActivity : AppCompatActivity() {
             setHintDepth = { game.hintDepth = it },
             getState = { game.saveState() },
             applySnapshot = { s ->
+                cancelThinking()
                 game.loadState(s)
                 game.redIsComputer = false
                 game.blackIsComputer = false
@@ -183,6 +186,7 @@ class MainActivity : AppCompatActivity() {
             isMyTurn = { isOnlineMyTurn() },
             canUndo = { game.canUndo() },
             performHint = { runHintNow() },
+            computeSharedHint = { depth -> computeSharedHint(depth) },
             performUndoSteps = { },
             resumeDeadPhase = { },
             isDeadPhase = { false },
@@ -241,6 +245,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun cancelThinking() {
         generation++
+        onlineController?.cancelRemoteAiHint()
         if (busy) {
             engine.cancelThink()
             setBusy(false)
@@ -431,6 +436,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun onHint() {
         if (onlineMode) {
+            if (busy) return
             onlineController?.requestHint()
             return
         }
@@ -448,22 +454,60 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             val gen = generation
             setBusy(true)
-            val cands = engine.think(game.startFen(), game.uciMoveList(), game.hintDepth, searchPV())
-            // 提示期间局面已变（新局/载入/摆局/取消）：直接丢弃，不要动新局面的 busy 状态
-            if (gen != generation) return@launch
-            val move = pickMove(cands)
-            if (move != null) {
+            var fromPeerAi = false
+            var move: Move? = null
+            if (onlineMode && OnlineSession.canUsePeerAi()) {
+                val remote = onlineController?.requestRemoteAiHint()
+                if (gen != generation) return@launch
+                if (onlineController?.isEnded() == true) { setBusy(false); return@launch }
+                if (!remote.isNullOrBlank()) {
+                    val m = pickMove(listOf(remote))
+                    if (m != null) {
+                        fromPeerAi = true
+                        move = m
+                    } else {
+                        toast("对方 AI 返回的着法无效，回退本机引擎")
+                    }
+                } else {
+                    toast("对方 AI 暂不可用，回退本机引擎")
+                }
+            }
+            if (move == null) {
+                val cands = engine.think(game.startFen(), game.uciMoveList(), game.hintDepth, searchPV())
+                // 提示期间局面已变（新局/载入/摆局/取消）：直接丢弃，不要动新局面的 busy 状态
+                if (gen != generation) return@launch
+                if (onlineController?.isEnded() == true) { setBusy(false); return@launch }
+                move = pickMove(cands)
+            }
+            val chosen = move
+            if (chosen != null) {
                 // 悬浮提示文本需在走子前生成（走子后起点棋子已移动）
-                val hintText = "提示：${Piece.displayChar(game.board[move.fromRow][move.fromCol])} ${ChessRule.moveToUci(move)}"
+                val prefix = if (fromPeerAi) "提示（对方 AI）：" else "提示："
+                val hintText = "$prefix${Piece.displayChar(game.board[chosen.fromRow][chosen.fromCol])} ${ChessRule.moveToUci(chosen)}"
                 setBusy(false)
                 toast(hintText)
                 // 自动帮当前轮到的一方走这一步（并触发电脑回应/胜负判定）
-                doHumanMove(move)
+                doHumanMove(chosen)
             } else {
                 setBusy(false)
                 toast("引擎未返回提示")
             }
         }
+    }
+
+    /** ARM 端替 x86 对端用本机引擎计算提示；只返回 UCI 着法，不操作棋盘。 */
+    private suspend fun computeSharedHint(depth: Int): String? {
+        if (game.evaluateResult() != GameResult.Playing) return null
+        if (!engine.isRunning()) engine.startEngine()
+        if (!engine.isRunning()) return null
+        val fen = game.startFen()
+        val history = game.uciMoveList()
+        val cands = withContext(Dispatchers.IO) {
+            engine.think(fen, history, depth.coerceIn(1, 32), searchPV())
+        }
+        if (fen != game.startFen() || history != game.uciMoveList()) return null
+        val move = pickMove(cands) ?: return null
+        return ChessRule.moveToUci(move)
     }
 
     /** 【返回】：优先关闭弹窗；其次退出摆局；都没有则返回主菜单（翻转方向只由菜单控制）。 */
